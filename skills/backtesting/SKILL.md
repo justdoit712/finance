@@ -78,6 +78,23 @@ skills/backtesting/
 
 ## Quick Start
 
+### A-Share Rules Backtesting (`ashare` mode via `akquant`)
+
+Supports China A-share rules (`ashare_engine.py`): **T+1**, board price limits (**±10% Main/ETF, ±20% ChiNext/STAR, ±30% BSE, ±5% ST**), **100-share lot size**, **commission + sell-side 0.05% stamp tax (ETF exempt) + transfer fee**, and **zero-volume suspension skip**. Reads `cn-data` Parquet files directly and exports returns for `portfolio` and markers for `kline-chart`.
+
+```bash
+# Single stock A-share backtest reading data/parquet/daily_qfq/600519.SH.parquet
+python skills/backtesting/scripts/backtesting.py ashare --symbols 600519.SH --strategy sma_crossover --fast 10 --slow 30
+
+# Multi-asset backtest -> export daily returns CSV for portfolio & BUY/SELL markers JSON for kline-chart
+python skills/backtesting/scripts/backtesting.py ashare --symbols 600519,300750,510300 --export-returns data/ashare_strat_returns.csv --export-markers data/600519_markers.json
+python skills/portfolio/scripts/cli.py hrp --assets data/ashare_strat_returns.csv
+python skills/kline-chart/scripts/kline_chart.py export --symbol local:600519 --markers data/600519_markers.json -o 600519_bt.html
+
+# Run A-share rule unit tests + original ratio tests
+pytest skills/backtesting/tests/test_ashare_rules.py skills/backtesting/tests/test_ratios.py -v
+```
+
 ### Basic Ratios
 
 ```bash

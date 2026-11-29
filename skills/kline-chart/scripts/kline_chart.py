@@ -1049,6 +1049,12 @@ def cmd_export(args: argparse.Namespace, defaults: dict[str, Any]) -> None:
         )
 
     payload = build_kline_payload(raw_data, strategy=args.strategy, defaults=defaults)
+    if getattr(args, "markers", None):
+        markers_path = Path(args.markers)
+        if not markers_path.exists():
+            raise FileNotFoundError(f"标记文件不存在: {markers_path}")
+        payload["markers"] = json.loads(markers_path.read_text(encoding="utf-8"))
+        payload["meta"]["strategy"] = "ashare_backtest"
     app_config = {
         "mode": "static",
         "title": defaults.get("title", "全市场交互式 K 线看板"),
@@ -1108,6 +1114,7 @@ def main() -> None:
     p_exp.add_argument("--interval", default="1d", choices=sorted(providers.VALID_INTERVALS))
     p_exp.add_argument("--range", default="1y", choices=sorted(providers.VALID_RANGES))
     p_exp.add_argument("--strategy", default=defaults.get("default_strategy", "sma_crossover"), choices=sorted(VALID_STRATEGIES))
+    p_exp.add_argument("--markers", help="可选：外部回测买卖点 JSON 路径（覆盖内置策略信号）")
     p_exp.add_argument("--color-scheme", default=defaults.get("color_scheme", "red_up"), choices=color_choices)
     p_exp.add_argument("-o", "--output", required=True, help="输出 HTML 文件路径")
     p_exp.add_argument("--open", action="store_true", help="导出后自动在浏览器打开")

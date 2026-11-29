@@ -293,6 +293,108 @@ def cmd_optmpt(args):
     print('Frontier saved to frontier.csv')
 
 
+def _load_ashare_symbol_df(ts_code):
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
+    qfq_path = os.path.join(repo_root, 'data', 'parquet', 'daily_qfq', f'{ts_code}.parquet')
+    raw_path = os.path.join(repo_root, 'data', 'parquet', 'daily_raw', f'{ts_code}.parquet')
+    if not os.path.exists(qfq_path):
+        raise FileNotFoundError(
+            f"未找到本地 Parquet: {qfq_path}。请先运行: python skills/cn-data/scripts/cn_data.py sync --symbols {ts_code}"
+        )
+    df = pd.read_parquet(qfq_path)
+    raw_col = None
+    if os.path.exists(raw_path):
+        raw_df = pd.read_parquet(raw_path)[['date', 'close']].rename(columns={'close': 'raw_close'})
+        df = df.merge(raw_df, on='date', how='left')
+        raw_col = 'raw_close'
+    return df, raw_col
+
+
+def cmd_ashare(args):
+    try:
+        from . import ashare_engine
+    except (ImportError, ValueError):
+        import ashare_engine
+
+    symbols = [ashare_engine.normalize_symbol(s) for s in args.symbols.split(',') if s.strip()]
+    if not symbols:
+        raise ValueError("请指定至少一个标的 --symbols")
+
+    strat_params = {}
+    if args.fast is not None:
+        strat_params['fast'] = args.fast
+    if args.slow is not None:
+        strat_params['slow'] = args.slow
+
+    all_reports = []
+    returns_cols = {}
+    first_markers = None
+
+    for idx, ts_code in enumerate(symbols):
+        if args.data and idx == 0 and len(symbols) == 1:
+            if args.data.lower().endswith('.parquet'):
+                df = pd.read_parquet(args.data)
+            else:
+                df = pd.read_csv(args.data)
+            raw_col = 'raw_close' if 'raw_close' in df.columns else None
+        else:
+            df, raw_col = _load_ashare_symbol_df(ts_code)
+
+        res = ashare_engine.run_ashare_backtest(
+            df,
+            symbol=ts_code,
+            strategy=args.strategy,
+            strategy_params=strat_params,
+            initial_cash=float(args.cash),
+            commission_rate=float(args.commission),
+            min_commission=float(args.min_commission),
+            stamp_tax_rate=float(args.stamp_tax),
+            transfer_fee_rate=float(args.transfer_fee),
+            slippage_pct=float(args.slippage),
+            is_st=bool(args.st),
+            fill_on=args.fill_on,
+            raw_close_col=raw_col,
+        )
+        dr = res['daily_returns']
+        if dr is not None and len(dr) > 0:
+            s_dr = pd.Series(dr.values, index=pd.to_datetime(dr.index).strftime('%Y-%m-%d'), name=ts_code)
+            returns_cols[ts_code] = s_dr
+        if first_markers is None:
+            first_markers = res['markers']
+
+        r = res['ratios']
+        all_reports.append({
+            'symbol': res['symbol'],
+            'board': res['board'],
+            'limit_pct': res['limit_pct'],
+            'stamp_tax_rate': res['stamp_tax_rate'],
+            'akquant_metrics': res['akquant_metrics'],
+            'ratios_summary': {
+                k: r.get(k)
+                for k in ('cagr', 'sharpe_ratio', 'sortino_ratio', 'calmar_ratio', 'max_drawdown', 'annualized_vol', 'win_rate', 'profit_factor')
+                if k in r
+            },
+            'trade_count': int(len(res['trades'])),
+            'blocked_count': int(len(res['blocked_events'])),
+            'blocked_sample': res['blocked_events'][:5],
+        })
+
+    if args.export_returns and returns_cols:
+        ret_df = pd.DataFrame(returns_cols).dropna(how='all').fillna(0.0)
+        ret_df.index.name = 'date'
+        out_p = os.path.abspath(args.export_returns)
+        os.makedirs(os.path.dirname(out_p) or '.', exist_ok=True)
+        ret_df.to_csv(out_p)
+
+    if args.export_markers and first_markers is not None:
+        m_p = os.path.abspath(args.export_markers)
+        os.makedirs(os.path.dirname(m_p) or '.', exist_ok=True)
+        with open(m_p, 'w', encoding='utf-8') as f:
+            json.dump(first_markers, f, ensure_ascii=False, indent=2)
+
+    print(json.dumps(all_reports if len(all_reports) > 1 else all_reports[0], ensure_ascii=False, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description='Backtesting CLI')
     sub = parser.add_subparsers(dest='mode', required=True)
@@ -339,6 +441,24 @@ def main():
     p.add_argument('--iterations', default='5000')
     p.add_argument('--seed', default='42')
     p.set_defaults(func=cmd_optmpt)
+
+    p = sub.add_parser('ashare', help='A-share rules backtest via akquant (T+1 / limits / stamp tax / 100-lot)')
+    p.add_argument('--symbols', default='600519.SH', help='Comma-separated A-share codes, e.g. 600519,300750,510300')
+    p.add_argument('--data', help='Optional local CSV/Parquet path (single symbol override)')
+    p.add_argument('--strategy', default='sma_crossover')
+    p.add_argument('--fast', type=int)
+    p.add_argument('--slow', type=int)
+    p.add_argument('--cash', default='500000')
+    p.add_argument('--commission', default='0.00025')
+    p.add_argument('--min-commission', default='5.0')
+    p.add_argument('--stamp-tax', default='0.0005')
+    p.add_argument('--transfer-fee', default='0.00001')
+    p.add_argument('--slippage', default='0.0')
+    p.add_argument('--fill-on', default='next_open', choices=['next_open', 'close'])
+    p.add_argument('--st', action='store_true')
+    p.add_argument('--export-returns', help='Export daily returns CSV for portfolio skill')
+    p.add_argument('--export-markers', help='Export BUY/SELL markers JSON for kline-chart')
+    p.set_defaults(func=cmd_ashare)
 
     args = parser.parse_args()
     args.func(args)

@@ -35,7 +35,7 @@ skills/
 │   ├── simplywallst/       # 基本面估值评分、分红历史（覆盖沪深 7,000+ 只股票）
 │   └── fred-macro/         # 美国宏观与全球流动性（需免费 FRED_API_KEY）
 └── [量化回测、组合优化与衍生品]
-    ├── backtesting/        # 5 阶段量化回测框架（待适配 A 股 T+1、涨跌停、印花税规则）
+    ├── [backtesting](./skills/backtesting/)        # 5 阶段量化回测框架（已接入 akquant A 股 T+1、分板块涨跌停、印花税与整手规则）
     ├── portfolio/          # 组合优化（Markowitz、Black-Litterman、HRP / HERC / NCO）
     └── option-pricing/     # 期权定价与 Greeks（适用于 50ETF / 300ETF 欧式期权）
 ```
@@ -43,13 +43,13 @@ skills/
 | 技能 | 定位 | 当前状态 |
 |:---|:---|:---|
 | [cn-data](./skills/cn-data/) | A 股免费数据主力 & Parquet 数据湖 | **已打通**（纯 Python TDX 直连 + 仿射复权 + 东财/腾讯/新浪/巨潮 + DuckDB） |
-| [kline-chart](./skills/kline-chart/) | A 股交互式 K 线看盘 | **已适配 A 股**（默认 `eastmoney:600519`、`red_up` 红涨绿跌，支持 `tdx:` 与 `local:`） |
+| [kline-chart](./skills/kline-chart/) | A 股交互式 K 线看盘 | **已适配 A 股**（默认 `eastmoney:600519`、`red_up` 红涨绿跌，支持 `tdx:`、`local:` 与回测买卖点叠加） |
 | [tradingview](./skills/tradingview/) | 盘后选股扫描 | 可用；后续可按需裁剪为中国市场专用 |
 | [yahoo-finance](./skills/yahoo-finance/) | 日线备份 / 交叉核对 | 可用，无需改动 |
 | [simplywallst](./skills/simplywallst/) | 基本面估值参考 | 可用，无需改动 |
 | [fred-macro](./skills/fred-macro/) | 海外宏观流动性 | 可用；需设置 `FRED_API_KEY` |
-| [backtesting](./skills/backtesting/) | 回测引擎 | 可用；**下一步待接入 A 股规则（T+1 / 涨跌停 / 印花税 / 整手）** |
-| [portfolio](./skills/portfolio/) | 组合优化 | 可用，无需改动 |
+| [backtesting](./skills/backtesting/) | A 股规则回测引擎 | **已适配 A 股**（接入 `akquant` Rust 内核，保留全部 30+ 指标/Copula 前向模拟/基本面评分） |
+| [portfolio](./skills/portfolio/) | 组合优化 | 可用；可直接消费 `ashare` 回测导出的收益矩阵 |
 | [option-pricing](./skills/option-pricing/) | 期权定价 | 可用；A 股期权数据后续补充 |
 
 ---
@@ -59,9 +59,9 @@ skills/
 1. ✅ **第一期：A 股免费数据底座与看盘打通**（已完成）
    - 构建 `cn-data` 统一引擎与 `data/parquet/` 增量数据湖，已与东方财富/腾讯完成多源前复权交叉核验。
    - 完成 `kline-chart` A 股默认配置与本地 Parquet / TDX 适配器接入。
-2. ⏳ **第二期：A 股交易规则回测适配**
-   - 在 `backtesting` 中接入 `akquant`（或补齐 A 股撮合规则）：**T+1**、**分板块涨跌停**（±10% / ±20% / ±30% / ±5%）、**交易成本**（佣金 + 卖出印花税 0.05% + 过户费）、**100 股整手**、**停牌跳过**。
-   - 保留原有 `ratios.py`、`forward.py`、`fundamental_ratios.py` 并对接 `cn-data` 本地 Parquet、与 `portfolio` / `kline-chart` 打通。
+2. ✅ **第二期：A 股交易规则回测适配**（已完成）
+   - 在 `backtesting` 中接入 `akquant`（`ashare_engine.py`）：原生执行 **T+1**、**分板块涨跌停**（±10% / ±20% / ±30% / ±5%）、**100 股整手**、**佣金 + 卖出印花税 0.05%（ETF 免税）+ 过户费** 与 **停牌跳过**。
+   - 打通 `cn-data`（Parquet）→ `backtesting`（`ashare`）→ `portfolio`（HRP/Markowitz 收益矩阵）与 `kline-chart`（真实回测买卖点叠加）。
 3. **第三期（按需扩展）**：A 股短线情绪复盘工作流、国内宏观指标（CPI/PMI/M2/社融/LPR）与 50ETF/300ETF 期权行情。
 
 > [!NOTE]

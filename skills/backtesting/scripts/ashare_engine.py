@@ -195,21 +195,16 @@ def generate_strategy_signals(
         params.setdefault("slow", 60)
     elif key == "macd":
         key = "macd_crossover"
+    elif key == "adx":
+        key = "adx_trend"
 
-    strat_map = {
-        "sma_crossover": bt_engine.strategy_sma_crossover,
-        "rsi_meanrev": bt_engine.strategy_rsi_meanrev,
-        "rsi_cross": bt_engine.strategy_rsi_cross,
-        "bbands_contrarian": bt_engine.strategy_bbands_contrarian,
-        "macd_crossover": bt_engine.strategy_macd,
-        "adx": bt_engine.strategy_adx,
-        "momentum": bt_engine.strategy_momentum,
-        "growth_momentum_combo": bt_engine.strategy_growth_momentum_combo,
-    }
-    if key not in strat_map:
-        raise ValueError(f"不支持的策略 '{strategy}'，可选: {sorted(strat_map)}")
+    registry = bt_engine.STRATEGY_REGISTRY
+    if key not in registry:
+        raise ValueError(f"不支持的策略 '{strategy}'，可选: {sorted(registry)}")
 
-    sig = strat_map[key](df["close"].values, **params)
+    fn, req_cols = registry[key]
+    col_args = [df[c].values for c in req_cols]
+    sig = fn(*col_args, **params)
     sig.index = df.index
     return sig.fillna("hold")
 
@@ -258,7 +253,8 @@ class _AshareSignalStrategy(aq.Strategy):
         i = self.idx
         self.idx += 1
         sig = self._signals[i] if i < len(self._signals) else "hold"
-        dt_str = bar.timestamp_str[:10] if hasattr(bar, "timestamp_str") else str(i)
+        ts = getattr(bar, "timestamp", None)
+        dt_str = pd.Timestamp(ts, tz="Asia/Shanghai").strftime("%Y-%m-%d") if ts is not None else str(i)
 
         ref_prev = self.prev_close
         cur_ref_close = self._raw_closes[i] if (self._raw_closes is not None and i < len(self._raw_closes)) else bar.close
