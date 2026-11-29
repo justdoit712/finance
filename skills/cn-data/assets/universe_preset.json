@@ -1,0 +1,33 @@
+{
+  "indices": [
+    {"symbol": "000001.SH", "name": "上证指数", "category": "index"},
+    {"symbol": "000300.SH", "name": "沪深300", "category": "index"},
+    {"symbol": "000905.SH", "name": "中证500", "category": "index"},
+    {"symbol": "000852.SH", "name": "中证1000", "category": "index"},
+    {"symbol": "000688.SH", "name": "科创50", "category": "index"},
+    {"symbol": "399001.SZ", "name": "深证成指", "category": "index"},
+    {"symbol": "399006.SZ", "name": "创业板指", "category": "index"}
+  ],
+  "core_stocks": [
+    {"symbol": "600519.SH", "name": "贵州茅台", "sector": "食品饮料"},
+    {"symbol": "300750.SZ", "name": "宁德时代", "sector": "新能源"},
+    {"symbol": "600036.SH", "name": "招商银行", "sector": "银行"},
+    {"symbol": "601318.SH", "name": "中国平安", "sector": "非银金融"},
+    {"symbol": "600900.SH", "name": "长江电力", "sector": "公用事业"},
+    {"symbol": "000858.SZ", "name": "五粮液", "sector": "食品饮料"},
+    {"symbol": "002594.SZ", "name": "比亚迪", "sector": "汽车"},
+    {"symbol": "601899.SH", "name": "紫金矿业", "sector": "有色金属"},
+    {"symbol": "688981.SH", "name": "中芯国际", "sector": "半导体"},
+    {"symbol": "300059.SZ", "name": "东方财富", "sector": "非银金融"}
+  ],
+  "core_etfs": [
+    {"symbol": "510300.SH", "name": "沪深300ETF", "category": "etf"},
+    {"symbol": "510050.SH", "name": "上证50ETF", "category": "etf"},
+    {"symbol": "510500.SH", "name": "中证500ETF", "category": "etf"},
+    {"symbol": "588000.SH", "name": "科创50ETF", "category": "etf"},
+    {"symbol": "159915.SZ", "name": "创业板ETF", "category": "etf"},
+    {"symbol": "510880.SH", "name": "红利ETF", "category": "etf"},
+    {"symbol": "512480.SH", "name": "半导体ETF", "category": "etf"},
+    {"symbol": "512880.SH", "name": "证券ETF", "category": "etf"}
+  ]
+}

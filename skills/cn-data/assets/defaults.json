@@ -1,0 +1,23 @@
+{
+  "data_dir": "data",
+  "parquet_dir": "data/parquet",
+  "duckdb_path": "data/ashare.duckdb",
+  "sqlite_path": "data/ashare_cache.db",
+  "default_adjust": "qfq",
+  "default_start_date": "2018-01-01",
+  "request_delay_min": 0.15,
+  "request_delay_max": 0.45,
+  "tdx_timeout": 4.0,
+  "tdx_hosts": [
+    "124.71.187.122:7709",
+    "122.51.120.217:7709",
+    "111.229.247.189:7709",
+    "124.70.199.56:7709",
+    "123.60.70.228:7709",
+    "62.234.50.143:7709",
+    "101.42.240.54:7709",
+    "124.71.9.153:7709",
+    "116.205.163.254:7709",
+    "119.97.185.59:7709"
+  ]
+}
