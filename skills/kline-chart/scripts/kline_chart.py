@@ -63,23 +63,23 @@ def load_defaults() -> dict[str, Any]:
         with open(DEFAULTS_PATH, "r", encoding="utf-8") as f:
             return json.load(f)
     return {
-        "title": "全市场交互式 K 线看板",
-        "default_symbol": "yahoo:SPY",
-        "default_provider": "yahoo",
+        "title": "A 股交互式 K 线看板",
+        "default_symbol": "eastmoney:600519",
+        "default_provider": "eastmoney",
         "default_interval": "1d",
         "default_range": "auto",
         "default_strategy": "sma_crossover",
         "default_refresh_seconds": 15,
-        "color_scheme": "green_up",
+        "color_scheme": "red_up",
         "default_host": "127.0.0.1",
         "default_port": 8765,
         "symbols": [
-            {"symbol": "yahoo:SPY", "label": "标普500"},
-            {"symbol": "yahoo:AAPL", "label": "苹果"},
+            {"symbol": "eastmoney:000300.SH", "label": "沪深300"},
             {"symbol": "eastmoney:600519", "label": "贵州茅台"},
-            {"symbol": "eastmoney:00700.HK", "label": "腾讯控股"},
-            {"symbol": "yahoo:GC=F", "label": "COMEX黄金"},
-            {"symbol": "binance:BTCUSDT", "label": "BTC/USDT"},
+            {"symbol": "eastmoney:300750", "label": "宁德时代"},
+            {"symbol": "eastmoney:601318", "label": "中国平安"},
+            {"symbol": "eastmoney:510300", "label": "沪深300ETF"},
+            {"symbol": "eastmoney:588000", "label": "科创50ETF"},
         ],
         "indicators": {
             "sma_fast": 20,
@@ -474,13 +474,15 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="group">
         <select id="provider-select" title="数据源适配器">
           <option value="auto">源: 自动推断</option>
-          <option value="yahoo">Yahoo Finance</option>
           <option value="eastmoney">东方财富 (A股/港股)</option>
+          <option value="tdx">通达信 TCP (直连)</option>
+          <option value="local">本地 Parquet (离线)</option>
+          <option value="yahoo">Yahoo Finance</option>
           <option value="binance">Binance (实时)</option>
           <option value="okx">OKX (实时)</option>
           <option value="alpaca">Alpaca</option>
         </select>
-        <input type="text" id="custom-symbol" placeholder="代码如 600519 / AAPL" />
+        <input type="text" id="custom-symbol" placeholder="代码如 600519 / 000300.SH" />
         <button id="btn-load-symbol">加载</button>
       </div>
       <div class="divider"></div>
@@ -547,7 +549,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
 
     <div class="hint-footer">
-      <span>支持全市场代码: 600519.SH / 00700.HK / AAPL / GC=F / BTCUSDT | 滚轮缩放 & 拖拽平移</span>
+      <span>支持 A 股代码: 600519 / 000300.SH / 510300 / tdx:600519 / local:600519 | 滚轮缩放 & 拖拽平移</span>
       <span id="meta-summary">--</span>
     </div>
   </div>
@@ -924,7 +926,7 @@ def render_html(
 # ── 本地 HTTP 实时看板服务 ────────────────────────────────────────────────────
 
 def make_handler(defaults: dict[str, Any], app_config: dict[str, Any]):
-    default_provider = defaults.get("default_provider", "yahoo")
+    default_provider = defaults.get("default_provider", "eastmoney")
 
     class KlineHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -1030,7 +1032,7 @@ def cmd_serve(args: argparse.Namespace, defaults: dict[str, Any]) -> None:
 
 
 def cmd_export(args: argparse.Namespace, defaults: dict[str, Any]) -> None:
-    default_provider = defaults.get("default_provider", "yahoo")
+    default_provider = defaults.get("default_provider", "eastmoney")
     if args.csv:
         raw_data = providers.load_csv_ohlcv(
             args.csv,
@@ -1087,26 +1089,26 @@ def main() -> None:
     color_choices = ["green_up", "red_up"]
 
     p_serve = sub.add_parser("serve", help="启动本地实时轮询 K 线看板")
-    p_serve.add_argument("--symbol", default=defaults.get("default_symbol", "yahoo:SPY"), help="默认标的代码 (支持 provider:SYMBOL)")
+    p_serve.add_argument("--symbol", default=defaults.get("default_symbol", "eastmoney:600519"), help="默认标的代码 (支持 provider:SYMBOL)")
     p_serve.add_argument("--provider", default="auto", choices=provider_choices, help="强制数据源或 auto 自动推断")
     p_serve.add_argument("--interval", default=defaults.get("default_interval", "1d"), choices=sorted(providers.VALID_INTERVALS))
     p_serve.add_argument("--range", default=defaults.get("default_range", "auto"), choices=sorted(providers.VALID_RANGES))
     p_serve.add_argument("--strategy", default=defaults.get("default_strategy", "sma_crossover"), choices=sorted(VALID_STRATEGIES))
     p_serve.add_argument("--refresh", type=int, default=int(defaults.get("default_refresh_seconds", 15)), help="自动刷新间隔(秒)，0为暂停")
-    p_serve.add_argument("--color-scheme", default=defaults.get("color_scheme", "green_up"), choices=color_choices)
+    p_serve.add_argument("--color-scheme", default=defaults.get("color_scheme", "red_up"), choices=color_choices)
     p_serve.add_argument("--host", default=defaults.get("default_host", "127.0.0.1"))
     p_serve.add_argument("--port", type=int, default=int(defaults.get("default_port", 8765)))
     p_serve.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
     p_serve.set_defaults(func=cmd_serve)
 
     p_exp = sub.add_parser("export", help="导出自包含交互式静态 HTML 文件")
-    p_exp.add_argument("--symbol", default=defaults.get("default_symbol", "yahoo:SPY"), help="标的代码 (支持 provider:SYMBOL)")
+    p_exp.add_argument("--symbol", default=defaults.get("default_symbol", "eastmoney:600519"), help="标的代码 (支持 provider:SYMBOL)")
     p_exp.add_argument("--provider", default="auto", choices=provider_choices, help="强制数据源或 auto 自动推断")
     p_exp.add_argument("--csv", help="可选：从本地 OHLCV CSV 读取行情（替代在线拉取）")
     p_exp.add_argument("--interval", default="1d", choices=sorted(providers.VALID_INTERVALS))
     p_exp.add_argument("--range", default="1y", choices=sorted(providers.VALID_RANGES))
     p_exp.add_argument("--strategy", default=defaults.get("default_strategy", "sma_crossover"), choices=sorted(VALID_STRATEGIES))
-    p_exp.add_argument("--color-scheme", default=defaults.get("color_scheme", "green_up"), choices=color_choices)
+    p_exp.add_argument("--color-scheme", default=defaults.get("color_scheme", "red_up"), choices=color_choices)
     p_exp.add_argument("-o", "--output", required=True, help="输出 HTML 文件路径")
     p_exp.add_argument("--open", action="store_true", help="导出后自动在浏览器打开")
     p_exp.set_defaults(func=cmd_export)

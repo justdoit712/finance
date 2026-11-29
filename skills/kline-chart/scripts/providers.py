@@ -45,7 +45,7 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
 
-VALID_PROVIDERS = {"yahoo", "eastmoney", "binance", "okx", "alpaca", "csv"}
+VALID_PROVIDERS = {"yahoo", "eastmoney", "tdx", "local", "binance", "okx", "alpaca", "csv"}
 VALID_INTERVALS = {"1m", "2m", "5m", "15m", "30m", "1h", "4h", "1d", "1wk", "1mo"}
 INTRADAY_INTERVALS = {"1m", "2m", "5m", "15m", "30m", "1h", "4h"}
 VALID_RANGES = {"auto", "1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"}
@@ -162,7 +162,7 @@ def _sanitize_bars(raw_bars: list[dict[str, Any]], is_intraday: bool) -> list[di
 def parse_symbol(
     raw_symbol: str,
     explicit_provider: str | None = None,
-    default_provider: str = "yahoo",
+    default_provider: str = "eastmoney",
 ) -> tuple[str, str]:
     """解析 ``provider:SYMBOL`` 或根据代码特征自动推断数据源。"""
     s = raw_symbol.strip()
@@ -347,8 +347,10 @@ def _to_eastmoney_secid(symbol: str) -> tuple[str, str, str, str]:
         return f"0.{code}", code, "CNY", "BSE"
 
     if re.fullmatch(r"\d{6}", s):
-        if s.startswith(("5", "6", "9")):
+        if s.startswith(("5", "6", "900")):
             return f"1.{s}", s, "CNY", "SSE"
+        if s.startswith(("43", "83", "87", "92")):
+            return f"0.{s}", s, "CNY", "BSE"
         return f"0.{s}", s, "CNY", "SZSE"
 
     if re.fullmatch(r"\d{4,5}", s):
@@ -790,6 +792,135 @@ def load_csv_ohlcv(csv_path: str, symbol: str | None = None) -> dict[str, Any]:
     }
 
 
+def _load_cn_data_module(name: str):
+    """按需加载同仓库 cn-data 技能脚本，保持零硬耦合。"""
+    import importlib.util
+    import sys
+
+    cn_scripts = Path(__file__).resolve().parents[2] / "cn-data" / "scripts"
+    target = cn_scripts / f"{name}.py"
+    if not target.exists():
+        raise RuntimeError(f"未找到 cn-data 模块: {target}")
+    if str(cn_scripts) not in sys.path:
+        sys.path.insert(0, str(cn_scripts))
+    spec = importlib.util.spec_from_file_location(f"_cn_data_{name}", target)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"无法加载模块: {target}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _df_to_ohlcv_payload(
+    df: Any,
+    *,
+    provider_name: str,
+    symbol: str,
+    interval: str,
+    range_str: str | None,
+    source_label: str,
+) -> dict[str, Any]:
+    is_intraday = interval in INTRADAY_INTERVALS
+    raw_bars: list[dict[str, Any]] = []
+    for row in df.to_dict(orient="records"):
+        dt_token = str(row.get("date", "")).strip()
+        if not dt_token:
+            continue
+        if len(dt_token) > 10:
+            dt = datetime.strptime(dt_token[:16], "%Y-%m-%d %H:%M").replace(tzinfo=_CN_TZ)
+            ts = int(dt.timestamp())
+            date_str = dt.strftime("%Y-%m-%d")
+        else:
+            dt = datetime.strptime(dt_token[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            ts = int(dt.timestamp())
+            date_str = dt_token[:10]
+        raw_bars.append(
+            {
+                "ts": ts,
+                "date_str": date_str,
+                "open": row.get("open"),
+                "high": row.get("high"),
+                "low": row.get("low"),
+                "close": row.get("close"),
+                "volume": row.get("volume", 0.0),
+            }
+        )
+
+    bars = _sanitize_bars(raw_bars, is_intraday=is_intraday)
+    if not bars:
+        raise RuntimeError(f"{provider_name} 在 {symbol} ({interval}) 下无有效 K 线")
+
+    resolved_range = resolve_range(interval, range_str)
+    lmt = _EM_RANGE_LMT.get(resolved_range, 260)
+    if len(bars) > lmt and range_str not in (None, "max"):
+        bars = bars[-lmt:]
+    prev_close = bars[-2]["close"] if len(bars) >= 2 else bars[0]["open"]
+
+    return {
+        "provider": provider_name,
+        "symbol": symbol.upper(),
+        "display_name": symbol.upper(),
+        "currency": "CNY",
+        "exchange": "A-SHARE",
+        "interval": interval,
+        "range": range_str or "auto",
+        "resolved_range": resolved_range,
+        "is_intraday": is_intraday,
+        "last_price": bars[-1]["close"],
+        "prev_close": prev_close,
+        "bars": bars,
+        "source": source_label,
+    }
+
+
+def fetch_tdx_ohlcv(
+    symbol: str,
+    interval: str = "1d",
+    range_str: str | None = "auto",
+    adjust: str = "qfq",
+) -> dict[str, Any]:
+    """通过 cn-data 的纯 Python TDX 客户端与仿射复权引擎拉取 K 线。"""
+    sources_mod = _load_cn_data_module("sources")
+    resolved_range = resolve_range(interval, range_str)
+    lmt = _EM_RANGE_LMT.get(resolved_range, 300)
+    df, meta = sources_mod.fetch_kline_tdx(symbol, interval=interval, count=lmt, adjust=adjust)
+    return _df_to_ohlcv_payload(
+        df,
+        provider_name="tdx",
+        symbol=meta.get("ts_code", symbol),
+        interval=interval,
+        range_str=range_str,
+        source_label=f"{meta.get('source', 'tdx')}({adjust})",
+    )
+
+
+def fetch_local_parquet_ohlcv(
+    symbol: str,
+    interval: str = "1d",
+    range_str: str | None = "auto",
+    adjust: str = "qfq",
+) -> dict[str, Any]:
+    """从 cn-data 落盘的本地 Parquet 数据湖离线读取 K 线。"""
+    store_mod = _load_cn_data_module("store")
+    tdx_mod = _load_cn_data_module("tdx_client")
+    sym = tdx_mod.parse_ashare_code(symbol)
+    df = store_mod.load_local_kline(sym.ts_code, interval=interval, adjust=adjust)
+    if df.empty:
+        raise FileNotFoundError(
+            f"本地 Parquet 缓存中未找到 {sym.ts_code} ({interval}/{adjust})，"
+            f"请先运行: python skills/cn-data/scripts/cn_data.py sync --symbols {sym.code}"
+        )
+    return _df_to_ohlcv_payload(
+        df,
+        provider_name="local",
+        symbol=sym.ts_code,
+        interval=interval,
+        range_str=range_str,
+        source_label=f"local-parquet({adjust})",
+    )
+
+
 # ── 统一调度入口 ──────────────────────────────────────────────────────────────
 
 def fetch_ohlcv(
@@ -797,7 +928,7 @@ def fetch_ohlcv(
     interval: str = "1h",
     range_str: str | None = "auto",
     provider: str | None = None,
-    default_provider: str = "yahoo",
+    default_provider: str = "eastmoney",
     adjust: str = "qfq",
     use_cache: bool = True,
 ) -> dict[str, Any]:
@@ -810,7 +941,7 @@ def fetch_ohlcv(
     cache_key = (prov, sym, interval, resolved_range, adjust)
     now = time.time()
 
-    if use_cache and prov != "csv":
+    if use_cache and prov not in ("csv", "local"):
         with _CACHE_LOCK:
             cached = _CACHE.get(cache_key)
             if cached and (now - cached[0]) < CACHE_TTL_SECONDS:
@@ -820,6 +951,10 @@ def fetch_ohlcv(
         result = fetch_yahoo_ohlcv(sym, interval=interval, range_str=range_str)
     elif prov == "eastmoney":
         result = fetch_eastmoney_ohlcv(sym, interval=interval, range_str=range_str, adjust=adjust)
+    elif prov == "tdx":
+        result = fetch_tdx_ohlcv(sym, interval=interval, range_str=range_str, adjust=adjust)
+    elif prov == "local":
+        result = fetch_local_parquet_ohlcv(sym, interval=interval, range_str=range_str, adjust=adjust)
     elif prov == "binance":
         result = fetch_binance_ohlcv(sym, interval=interval, range_str=range_str)
     elif prov == "okx":
@@ -831,7 +966,7 @@ def fetch_ohlcv(
     else:
         raise ValueError(f"未知数据源: {prov}")
 
-    if use_cache and prov != "csv":
+    if use_cache and prov not in ("csv", "local"):
         with _CACHE_LOCK:
             _CACHE[cache_key] = (now, result)
 

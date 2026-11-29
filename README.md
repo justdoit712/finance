@@ -3,7 +3,7 @@
 [![Branch: 03-a-share](https://img.shields.io/badge/branch-03--a--share-red.svg)](https://github.com/justdoit712/finance/tree/03-a-share)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-专用于中国 A 股市场（沪深京交易所及场内 ETF）的量化投研、回测、组合优化与 K 线可视化。
+专用于中国 A 股市场（沪深京交易所及场内 ETF）的量化投研、本地数据湖、回测、组合优化与 K 线可视化（纯免费零 Token 路线）。
 
 ---
 
@@ -18,24 +18,22 @@
 | **ETF 期权标的** | 上证 50ETF / 沪深 300ETF | `510050.SH`, `510300.SH` | 欧式 ETF 期权定价、隐含波动率与对冲研究 |
 | **海外流动性** | 美联储利率 / 美元指数 / 10 年期美债 | FRED: `FEDFUNDS`, `DTWEXBGS`, `DGS10` | 外资风险偏好、人民币汇率与 A 股估值的外部驱动 |
 
-> 代码后缀说明：东方财富 / kline-chart 使用 `.SH` / `.SZ`（或直接 6 位代码），Yahoo Finance 使用 `.SS` / `.SZ`（如 `600519.SS`）。
-
 ---
 
-## 二、 核心技能与功能模块 (Core Skills)
+## 二、 核心技能与功能模块 (Core Skills, 共 9 个)
 
-全部技能遵循 [SKILL.md](https://skills.sh) 规范，代码轻量，无重型框架绑定。
+全部技能遵循 [SKILL.md](https://skills.sh) 规范，MIT 协议纯净，无重型后端或闭源客户端绑定。
 
 ```text
 skills/
-├── [行情可视化与选股]
-│   ├── kline-chart/        # 交互式 K 线看板与离线 HTML 导出（东方财富 A 股源、前复权、红涨绿跌）
-│   └── tradingview/        # 盘后选股扫描与预计算技术指标（支持 SSE / SZSE，免费数据约延迟 15 分钟）
-├── [行情备份与基本面参考]
+├── [A 股数据总线与行情可视化]
+│   ├── cn-data/            # 免费 A 股统一数据引擎（TDX TCP + 仿射复权 + 东财/腾讯/新浪/巨潮 + Parquet/DuckDB）
+│   ├── kline-chart/        # A 股交互式 K 线看板（默认东财源 + 红涨绿跌，支持 tdx: 与 local: 离线 Parquet）
+│   └── tradingview/        # 盘后选股扫描与预计算技术指标（SSE / SZSE，免费数据延迟约 15 分钟）
+├── [行情备份、基本面与海外宏观]
 │   ├── yahoo-finance/      # A 股日线备用源与交叉核对（600519.SS / 000858.SZ，免 Key）
-│   └── simplywallst/       # 基本面估值评分、分红历史（覆盖沪深 7,000+ 只股票）
-├── [宏观]
-│   └── fred-macro/         # 美国宏观与全球流动性（利率、美元指数、美债收益率）
+│   ├── simplywallst/       # 基本面估值评分、分红历史（覆盖沪深 7,000+ 只股票）
+│   └── fred-macro/         # 美国宏观与全球流动性（需免费 FRED_API_KEY）
 └── [量化回测、组合优化与衍生品]
     ├── backtesting/        # 5 阶段量化回测框架（待适配 A 股 T+1、涨跌停、印花税规则）
     ├── portfolio/          # 组合优化（Markowitz、Black-Litterman、HRP / HERC / NCO）
@@ -44,71 +42,67 @@ skills/
 
 | 技能 | 定位 | 当前状态 |
 |:---|:---|:---|
-| [kline-chart](./skills/kline-chart/) | A 股看盘主力 | 可用；默认配置仍为 `yahoo:SPY` / 绿涨红跌，待切换为 A 股默认 |
-| [tradingview](./skills/tradingview/) | 盘后选股 | 可用；后续可裁剪为中国市场专用扫描器 |
+| [cn-data](./skills/cn-data/) | A 股免费数据主力 & Parquet 数据湖 | **已打通**（纯 Python TDX 直连 + 仿射复权 + 东财/腾讯/新浪/巨潮 + DuckDB） |
+| [kline-chart](./skills/kline-chart/) | A 股交互式 K 线看盘 | **已适配 A 股**（默认 `eastmoney:600519`、`red_up` 红涨绿跌，支持 `tdx:` 与 `local:`） |
+| [tradingview](./skills/tradingview/) | 盘后选股扫描 | 可用；后续可按需裁剪为中国市场专用 |
 | [yahoo-finance](./skills/yahoo-finance/) | 日线备份 / 交叉核对 | 可用，无需改动 |
-| [simplywallst](./skills/simplywallst/) | 基本面参考 | 可用，无需改动 |
-| [fred-macro](./skills/fred-macro/) | 海外宏观 | 可用；需设置 `FRED_API_KEY`（免费申请） |
-| [backtesting](./skills/backtesting/) | 回测引擎 | 可用；**A 股交易规则尚未适配**，回测结果会偏乐观 |
+| [simplywallst](./skills/simplywallst/) | 基本面估值参考 | 可用，无需改动 |
+| [fred-macro](./skills/fred-macro/) | 海外宏观流动性 | 可用；需设置 `FRED_API_KEY` |
+| [backtesting](./skills/backtesting/) | 回测引擎 | 可用；**下一步待接入 A 股规则（T+1 / 涨跌停 / 印花税 / 整手）** |
 | [portfolio](./skills/portfolio/) | 组合优化 | 可用，无需改动 |
-| [option-pricing](./skills/option-pricing/) | 期权定价 | 可用；A 股期权行情数据源后续补充 |
+| [option-pricing](./skills/option-pricing/) | 期权定价 | 可用；A 股期权数据后续补充 |
 
 ---
 
 ## 三、 后续建设规划 (Roadmap)
 
-1. **A 股数据源选型与打通**（进行中）
-   - 候选：mootdx（通达信协议）、AKShare、东方财富直连、Tushare Pro、巨潮资讯（公告）。
-   - 先做多源实测对比（复权一致性、完整性、速度、限流），再确定主备方案。
-   - 统一为 `cn-data` 技能：多数据源适配器 + 本地 Parquet 缓存。
-2. **kline-chart A 股默认配置**：默认东方财富源、A 股标的列表、红涨绿跌。
-3. **backtesting A 股规则适配**
-   - **T+1**、**涨跌停**（主板 ±10%、创业板 / 科创板 ±20%、北交所 ±30%、ST ±5%）。
-   - **交易成本**（佣金 + 卖出印花税 0.05% + 过户费）、**100 股整手**、**停牌 / 退市处理**。
-   - 样本数据由 S&P 500 替换为沪深 300；从 `02-crypto` 引入并改造 `ticker-strategy`。
-4. **国内宏观与公告**：`cn-macro`（CPI、PMI、M2、社融、LPR）、`cninfo`（巨潮公告）。
-5. **ETF 期权数据**：期权链、隐含波动率曲面，配合 `option-pricing` 使用。
+1. ✅ **第一期：A 股免费数据底座与看盘打通**（已完成）
+   - 构建 `cn-data` 统一引擎与 `data/parquet/` 增量数据湖，已与东方财富/腾讯完成多源前复权交叉核验。
+   - 完成 `kline-chart` A 股默认配置与本地 Parquet / TDX 适配器接入。
+2. ⏳ **第二期：A 股交易规则回测适配**
+   - 在 `backtesting` 中接入 `akquant`（或补齐 A 股撮合规则）：**T+1**、**分板块涨跌停**（±10% / ±20% / ±30% / ±5%）、**交易成本**（佣金 + 卖出印花税 0.05% + 过户费）、**100 股整手**、**停牌跳过**。
+   - 保留原有 `ratios.py`、`forward.py`、`fundamental_ratios.py` 并对接 `cn-data` 本地 Parquet、与 `portfolio` / `kline-chart` 打通。
+3. **第三期（按需扩展）**：A 股短线情绪复盘工作流、国内宏观指标（CPI/PMI/M2/社融/LPR）与 50ETF/300ETF 期权行情。
 
 > [!NOTE]
-> 自 2024-08-19 起交易所不再披露北向资金每日净买入，相关日度指标已不可用。
+> 自 2024-08-19 起交易所不再披露北向资金每日净买入，本分支不包含任何已失效的日度北向净流入因子。
 
 ---
 
 ## 四、 快速上手 (Quick Start)
 
-### 1. 启动 A 股交互式 K 线看板（东方财富源）
+### 1. 增量同步 A 股数据到本地 Parquet 数据湖 (`cn-data`)
 ```bash
-# 贵州茅台日线（前复权 + 红涨绿跌）
-python skills/kline-chart/scripts/kline_chart.py serve --symbol eastmoney:600519 --interval 1d --color-scheme red_up
+# 一键同步预设核心指数、蓝筹股与宽基/行业 ETF
+python skills/cn-data/scripts/cn_data.py sync --preset
 
-# 宁德时代 15 分钟线（每 5 秒无闪烁刷新）
-python skills/kline-chart/scripts/kline_chart.py serve --symbol eastmoney:300750 --interval 15m --color-scheme red_up --refresh 5
+# 指定股票增量同步，并用 DuckDB 执行跨标的 SQL 查询
+python skills/cn-data/scripts/cn_data.py sync --symbols 600519,300750,510300 --count 1500
+python skills/cn-data/scripts/cn_data.py query --sql "SELECT ts_code, count(*) AS bars, max(date) AS last_dt FROM daily_qfq GROUP BY ts_code"
 
-# 导出沪深300ETF 单文件离线交互 K 线 HTML
-python skills/kline-chart/scripts/kline_chart.py export --symbol eastmoney:510300 --interval 1d --color-scheme red_up -o hs300etf.html
+# 查看指数实时、板块排行、龙虎榜席位与巨潮公告
+python skills/cn-data/scripts/cn_data.py indices
+python skills/cn-data/scripts/cn_data.py sectors --kind industry --limit 10
+python skills/cn-data/scripts/cn_data.py dragon-tiger --summary
+python skills/cn-data/scripts/cn_data.py announcements --symbol 600519 --keyword 年报
 ```
 
-### 2. Yahoo Finance 拉取 A 股日线（备用源 / 交叉核对）
+### 2. 启动 A 股交互式 K 线看板 (`kline-chart`)
 ```bash
-python skills/yahoo-finance/scripts/download_historical.py --tickers 600519.SS,000858.SZ,300750.SZ --range 1y --interval 1d
+# 按 A 股默认配置启动（东方财富 600519 日线 + 红涨绿跌）
+python skills/kline-chart/scripts/kline_chart.py serve
+
+# 使用纯 Python 通达信 TCP 直连源或本地 Parquet 离线看盘
+python skills/kline-chart/scripts/kline_chart.py serve --symbol tdx:300750 --interval 1d
+python skills/kline-chart/scripts/kline_chart.py serve --symbol local:600519 --interval 1d
+
+# 导出单文件离线交互 K 线 HTML
+python skills/kline-chart/scripts/kline_chart.py export --symbol local:510300 -o hs300etf.html
 ```
 
-### 3. 获取海外流动性指标
+### 3. 组合优化、回测与期权定价
 ```bash
-# 需先设置环境变量 FRED_API_KEY
-python skills/fred-macro/scripts/fetch_series.py --series FEDFUNDS,DTWEXBGS,DGS10 --start 2020-01-01
-```
-
-### 4. 组合优化与回测
-```bash
-# 层次化风险平价 (HRP)
 python skills/portfolio/scripts/cli.py hrp
-
-# 回测引擎（当前样本数据为 S&P 500，A 股规则待适配）
 python skills/backtesting/scripts/backtesting.py run --prices skills/backtesting/assets/sp500_returns.csv
-```
-
-### 5. ETF 期权定价
-```bash
 python skills/option-pricing/scripts/option_pricing.py binomial --S 3.0 --K 3.0 --T 0.25 --r 0.02 --sigma 0.20 --style european
 ```

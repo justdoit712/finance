@@ -1,21 +1,21 @@
 {
-  "title": "全市场交互式 K 线看板",
-  "default_symbol": "yahoo:SPY",
-  "default_provider": "yahoo",
+  "title": "A 股交互式 K 线看板",
+  "default_symbol": "eastmoney:600519",
+  "default_provider": "eastmoney",
   "default_interval": "1d",
   "default_range": "auto",
   "default_strategy": "sma_crossover",
   "default_refresh_seconds": 15,
-  "color_scheme": "green_up",
+  "color_scheme": "red_up",
   "default_host": "127.0.0.1",
   "default_port": 8765,
   "symbols": [
-    {"symbol": "yahoo:SPY", "label": "标普500"},
-    {"symbol": "yahoo:AAPL", "label": "苹果"},
+    {"symbol": "eastmoney:000300.SH", "label": "沪深300"},
     {"symbol": "eastmoney:600519", "label": "贵州茅台"},
-    {"symbol": "eastmoney:00700.HK", "label": "腾讯控股"},
-    {"symbol": "yahoo:GC=F", "label": "COMEX黄金"},
-    {"symbol": "binance:BTCUSDT", "label": "BTC/USDT"}
+    {"symbol": "eastmoney:300750", "label": "宁德时代"},
+    {"symbol": "eastmoney:601318", "label": "中国平安"},
+    {"symbol": "eastmoney:510300", "label": "沪深300ETF"},
+    {"symbol": "eastmoney:588000", "label": "科创50ETF"}
   ],
   "indicators": {
     "sma_fast": 20,

@@ -31,8 +31,10 @@ skills/kline-chart/
 
 | 数据源 (`provider`) | 覆盖市场与资产 | 代码示例 | 鉴权 | 核心特性 |
 |---|---|---|---|---|
+| `eastmoney` | 沪深北 A 股（含场内 ETF）、港股 | `eastmoney:600519`、`300750.SZ`、`000300.SH` | 免 Key | 盘中实时、支持前复权 (`qfq`) 与中文名称 |
+| `tdx` | 沪深北 A 股、ETF、指数 | `tdx:600519`、`tdx:510300` | 免 Key | 通达信 TCP 主站直连 + 仿射前复权，抗网页限流 |
+| `local` | 本地 Parquet 缓存 (`cn-data` 同步) | `local:600519`、`local:510300` | 离线 | 读取 `data/parquet/`，断网可用 |
 | `yahoo` | 美股、ETF、港股、COMEX 期货、外汇现货 | `yahoo:AAPL`、`yahoo:GC=F`、`yahoo:0700.HK` | 免 Key | 全球资产覆盖面最广 |
-| `eastmoney` | 沪深北 A 股（含场内 ETF）、港股 | `eastmoney:600519`、`300750.SZ`、`00700.HK` | 免 Key | 盘中实时、支持前复权 (`qfq`) 与中文名称 |
 | `binance` | 加密货币现货、黄金代币 (`PAXGUSDT`) | `binance:BTCUSDT`、`binance:PAXGUSDT` | 免 Key | 7×24 毫秒级实时（默认走 `data-api.binance.vision`） |
 | `okx` | 加密货币现货、黄金代币 (`XAUT-USDT`) | `okx:BTC-USDT`、`okx:XAUT-USDT` | 免 Key | 7×24 毫秒级实时 |
 | `alpaca` | 美股与 Alpaca 加密交易对 | `alpaca:BTC/USD`、`alpaca:NVDA` | 需环境变量 Key | 读取 `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` |
