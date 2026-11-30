@@ -1,7 +1,6 @@
 [package]
 name = "flowsurface"
 version.workspace = true
-readme = "README.md"
 license = "GPL-3.0-or-later"
 description = "A native desktop charting platform for crypto markets"
 categories = ["finance", "visualization", "gui"]
