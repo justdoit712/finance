@@ -8,37 +8,81 @@ base_policy:
   add_tranche_atr_step: 0.8
   max_chase_atr: 2.6
   cooldown_bars_after_sl: 3
-base_policy_overrides: {}
-timeframe: 15m
-family: sweep_fade
-family_zh: 主力插针扫损反手
-direction: long_only
-verdict: WATCHLIST
+base_policy_overrides:
+  max_leverage: 3.0
+  entry_tranches:
+  - 1.0
+  max_chase_atr: null
+  cooldown_bars_after_sl: 0
+timeframe: 1h
+family: mtf_right_side_m3
+family_zh: 4H象限+1H纯右侧双引擎(M3+5X/10X混合)
+direction: both
+verdict: PASS
 params:
-  lookback: 36
-  min_wick: 0.38
-  atr_sl_mult: 2.5
+  box_lookback: 24
+  absorb_lookback: 6
+  absorb_min_ratio: 0.20
+  l1_body_min: 0.45
+  l1_upper_wick_max: 0.35
+  l1_vol_mult: 1.30
+  choch_lookback: 16
+  choch_body_min: 0.45
+  choch_vol_mult: 1.20
+  s1_retest_window: 10
+  s1_retest_low_tol: 0.995
+  s1_retest_close_tol: 1.005
+  s1_wick_body_min: 0.80
+  s1_vol_max_mult: 1.20
+  s1_max_sl_atr: 2.50
+  trail_activate_r: 1.20
+  trail_lookback: 12
+  min_sl_pct: 0.005
+  max_sl_pct_skip: 0.060
+hybrid_leverage:
+  mode: sl_gated_5x_10x
+  margin_fraction: 0.40
+  conservative_margin_fraction: 0.30
+  tight_sl_threshold: 0.025
+  tight_sl_leverage: 10.0
+  wide_sl_leverage: 5.0
+  dd_throttle_trigger: -0.20
+  dd_throttle_recover: -0.10
+  maintenance_margin_rate: 0.008
+aux_playbooks:
+  t2_15m_short:
+    enabled_when: htf_regime == -1 and exec_ema20 < exec_ema55 and m3_flat
+    margin_fraction: 0.15
+    leverage: 10.0
+    upper_wick_body_min: 1.2
+    upper_wick_range_min: 0.40
+    max_sl_atr: 2.2
+  bull_vacuum_wick_bid:
+    enabled_when: htf_regime == 1
+    drop_band_pct: [-0.10, -0.08]
+    margin_fraction: 0.20
+    leverage: 10.0
+    hard_sl_pct: 0.025
+    rebound_check_minutes: 15
 risk:
   atr_period: 14
-  atr_tp_mult: 3.0
+  atr_sl_mult: 2.2
+  atr_tp_mult: null
   atr_trail_mult: null
-  cooldown_bars: 2
-  atr_sl_mult: 2.5
+  cooldown_bars: 0
 costs:
   fee_rate: 0.0005
   slippage: 0.0003
-days: 180
+days: 90
 whale_summary:
   style_tags:
-  - 剧烈长影插针
-  - 上插针诱多易砸盘
-  - 真突破延续较好
-  - EMA200空头压制记忆
-  best_support_ema: 34
-  best_resistance_ema: 200
+  - 4H趋势定象限
+  - 1H吸收真突破延续好
+  - 1H破位反抽(S1)有效
+  - 5m纯噪音禁用
+  - 凌晨真空剧烈插针(7~10天/次)
+  best_support_ema: 20
+  best_resistance_ema: 55
   recommended_playbooks:
-  - ema_defense_pullback
-  - sweep_fade
-  - trend_breakout
-  - squeeze_ignition
-  - climax_reversal
+  - mtf_right_side_m3
+  - t2_15m_short_only

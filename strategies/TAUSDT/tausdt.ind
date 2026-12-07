@@ -1,89 +1,130 @@
 language(1)
-indicator("TAUSDT Sweep Fade", id = "strategy.tausdt", max_bars_back = 5)
+indicator("TAUSDT M3 Right-Side (1H + 5X/10X)", id = "strategy.tausdt", max_bars_back = 250)
 display(view = "plot", attachment = "overlay")
 format(precision = "base_ticker_min_tick")
-style("bull", title = "Long Entry", role = "success", shade = "base")
-style("bear", title = "Short Entry", role = "danger", shade = "base")
-style("mid", title = "Basis / Exit", role = "neutral", shade = "base")
-style("band", title = "Band Fill", role = "primary", shade = "faint")
-style("stop", title = "ATR Stop", role = "warning", shade = "base")
-style("tp", title = "ATR TP", role = "primary", shade = "base")
-lookback = input.int(36, "Sweep Lookback", min = 5, max = 200)
-min_wick = input.float(0.38, "Min Wick Ratio", min = 0.1, max = 0.9)
-hi_raw = ta.highest(chart.high, lookback)
-lo_raw = ta.lowest(chart.low, lookback)
-prev_hi = hi_raw[1]
-prev_lo = lo_raw[1]
-mid_exit = ta.sma(chart.close, lookback)
-bar_rng = math.max(chart.high - chart.low, 0.0000001)
-lower_wick = (math.min(chart.open, chart.close) - chart.low) / bar_rng
-upper_wick = (chart.high - math.max(chart.open, chart.close)) / bar_rng
-entry_long = !na(prev_lo) && chart.low < prev_lo && chart.close > prev_lo && lower_wick >= min_wick
-entry_short = !na(prev_hi) && chart.high > prev_hi && chart.close < prev_hi && upper_wick >= min_wick
-exit_long = !na(mid_exit) && chart.close >= mid_exit
-exit_short = !na(mid_exit) && chart.close <= mid_exit
-plot(prev_hi, id = "sw_hi", title = "Prior High", precision = "instrument", color_slot = "bear", width = 1.0, pane = "main")
-plot(prev_lo, id = "sw_lo", title = "Prior Low", precision = "instrument", color_slot = "bull", width = 1.0, pane = "main")
-plot(mid_exit, id = "sw_mid", title = "Mean Exit", precision = "instrument", color_slot = "mid", width = 1.0, pane = "main")
+style("bull", title = "L1 Long Entry", role = "success", shade = "base")
+style("bear", title = "S1 Short Entry", role = "danger", shade = "base")
+style("mid", title = "24H Box / 4H Proxy", role = "neutral", shade = "base")
+style("band", title = "24H Box Band", role = "primary", shade = "faint")
+style("stop", title = "Structural / 12H Stop", role = "warning", shade = "base")
+style("tp", title = "1.2R Trail Armed", role = "primary", shade = "base")
+
+box_len = input.int(24, "Box Lookback (1H)", min = 8, max = 100)
+absorb_len = input.int(6, "Absorption Low Bars", min = 2, max = 30)
+choch_len = input.int(16, "CHoCH Support Lookback", min = 6, max = 60)
+trail_len = input.int(12, "Trailing Extremum Bars", min = 4, max = 48)
+trail_r = input.float(1.20, "Trail Arm R-Mult", min = 0.5, max = 4.0)
+use_htf_proxy = input.bool(true, "4H Proxy Filter (EMA80/220 on 1H)")
+tight_sl_10x_pct = input.float(2.50, "10X Lev SL <= %", min = 0.5, max = 10.0)
+max_sl_skip_pct = input.float(6.00, "Skip Signal SL > % (0=Off)", min = 0.0, max = 20.0)
+
+// Hoisted stateful TA indicators (executed unconditionally once per bar)
+htf_ema20 = ta.ema(chart.close, 80)
+htf_ema55 = ta.ema(chart.close, 220)
+bh_raw = ta.highest(chart.high, box_len)
+bl_raw = ta.lowest(chart.low, box_len)
+bh = bh_raw[1]
+bl = bl_raw[1]
+bw = math.max(bh - bl, 0.0000001)
+rec_hl = ta.lowest(chart.low, absorb_len)
+sup_raw = ta.lowest(chart.low, choch_len)
+prev_sup = sup_raw[1]
+trail_lo_raw = ta.lowest(chart.low, trail_len)
+trail_hi_raw = ta.highest(chart.high, trail_len)
+trail_lo = trail_lo_raw[1]
+trail_hi = trail_hi_raw[1]
+vol_ma = ta.sma(chart.volume, 20)
 tr_val = ta.tr(chart.high, chart.low, chart.close)
 atr_val = ta.rma(tr_val, 14)
-atr_sl_mult = input.float(2.50, "ATR Stop Mult", min = 0.5, max = 10.0)
-atr_tp_mult = input.float(3.00, "ATR TP Mult (0=Off)", min = 0.0, max = 15.0)
-atr_trail_mult = input.float(0.00, "ATR Trail Mult (0=Off)", min = 0.0, max = 10.0)
-allow_long = true
-allow_short = false
-raw_long = allow_long && entry_long
-raw_short = allow_short && entry_short
-raw_exit_long = exit_long || (allow_short && entry_short)
-raw_exit_short = exit_short || (allow_long && entry_long)
+prev_high = chart.high[1]
+prev_low = chart.low[1]
+
+bull_regime = !use_htf_proxy || (!na(htf_ema55) && !na(htf_ema20) && chart.close > htf_ema55 && htf_ema20 >= htf_ema55)
+bear_regime = !use_htf_proxy || (!na(htf_ema55) && !na(htf_ema20) && chart.close < htf_ema55 && htf_ema20 <= htf_ema55)
+
+body = math.abs(chart.close - chart.open)
+rng = math.max(chart.high - chart.low, 0.0000001)
+upper_wick = chart.high - math.max(chart.open, chart.close)
+
+ready = !na(atr_val) && atr_val > 0.0 && !na(vol_ma) && vol_ma > 0.0 && !na(bh) && !na(bl) && !na(prev_sup) && !na(trail_lo) && !na(trail_hi) && !na(prev_high) && !na(prev_low)
+
 state pos = 0
+state entry_px = 0.0
 state stop_px = 0.0
-state tp_px = 0.0
-state best_px = 0.0
+state init_r = 0.0
+state trail_armed = 0
+state choch_bar = -999
+state choch_neck = 0.0
+state lev_mode = 0
+
 prev_pos = pos
+prev_entry = entry_px
 prev_stop = stop_px
-prev_tp = tp_px
-prev_best = best_px
-stopped_long = prev_pos == 1 && prev_stop > 0.0 && chart.low <= prev_stop
-stopped_short = prev_pos == -1 && prev_stop > 0.0 && chart.high >= prev_stop
-tp_hit_long = prev_pos == 1 && prev_tp > 0.0 && chart.high >= prev_tp
-tp_hit_short = prev_pos == -1 && prev_tp > 0.0 && chart.low <= prev_tp
-do_exit_long = prev_pos == 1 && (raw_exit_long || stopped_long || tp_hit_long)
-do_exit_short = prev_pos == -1 && (raw_exit_short || stopped_short || tp_hit_short)
-pos_after_exit = select(do_exit_long || do_exit_short, 0, prev_pos)
-can_enter = pos_after_exit == 0 && !na(atr_val) && atr_val > 0.0
-do_enter_long = can_enter && raw_long && !raw_short
-do_enter_short = can_enter && raw_short && !raw_long
-init_sl_long = chart.close - atr_sl_mult * atr_val
-init_trail_long = select(atr_trail_mult > 0.0, chart.close - atr_trail_mult * atr_val, 0.0)
-init_stop_long = select(init_trail_long > init_sl_long, init_trail_long, init_sl_long)
-init_sl_short = chart.close + atr_sl_mult * atr_val
-init_trail_short = select(atr_trail_mult > 0.0, chart.close + atr_trail_mult * atr_val, 0.0)
-init_stop_short = select(init_trail_short > 0.0 && init_trail_short < init_sl_short, init_trail_short, init_sl_short)
-init_tp_long = select(atr_tp_mult > 0.0, chart.close + atr_tp_mult * atr_val, 0.0)
-init_tp_short = select(atr_tp_mult > 0.0, math.max(chart.close - atr_tp_mult * atr_val, 0.0), 0.0)
-held_best_long = math.max(prev_best, chart.high)
-held_best_short = select(prev_best > 0.0, math.min(prev_best, chart.low), chart.low)
-held_trail_long = select(atr_trail_mult > 0.0 && !na(atr_val), math.max(prev_stop, held_best_long - atr_trail_mult * atr_val), prev_stop)
-held_trail_short = select(atr_trail_mult > 0.0 && !na(atr_val), select(prev_stop > 0.0, math.min(prev_stop, held_best_short + atr_trail_mult * atr_val), held_best_short + atr_trail_mult * atr_val), prev_stop)
-next_pos = select(do_enter_long, 1, select(do_enter_short, -1, select(do_exit_long || do_exit_short, 0, prev_pos)))
-next_best = select(do_enter_long, chart.close, select(do_enter_short, chart.close, select(do_exit_long || do_exit_short, 0.0, select(prev_pos == 1, held_best_long, select(prev_pos == -1, held_best_short, 0.0)))))
-next_stop = select(do_enter_long, init_stop_long, select(do_enter_short, init_stop_short, select(do_exit_long || do_exit_short, 0.0, select(prev_pos == 1, held_trail_long, select(prev_pos == -1, held_trail_short, 0.0)))))
-next_tp = select(do_enter_long, init_tp_long, select(do_enter_short, init_tp_short, select(do_exit_long || do_exit_short, 0.0, prev_tp)))
-pos := next_pos
-best_px := next_best
-stop_px := next_stop
-tp_px := next_tp
-long_sig = select(do_enter_long, chart.low, na)
-short_sig = select(do_enter_short, chart.high, na)
+prev_r = init_r
+prev_armed = trail_armed
+prev_c_bar = choch_bar
+prev_c_neck = choch_neck
+prev_lev = lev_mode
+
+// Trailing stop update & exit check
+arm_long_now = prev_pos == 1 && prev_r > 0.0 && prev_high >= prev_entry + trail_r * prev_r
+arm_short_now = prev_pos == -1 && prev_r > 0.0 && prev_low <= prev_entry - trail_r * prev_r
+eff_stop_long = select(arm_long_now && ready, math.max(prev_stop, trail_lo), prev_stop)
+eff_stop_short = select(arm_short_now && ready, math.min(prev_stop, trail_hi), prev_stop)
+cur_stop_held = select(prev_pos == 1, eff_stop_long, select(prev_pos == -1, eff_stop_short, 0.0))
+
+do_exit_long = prev_pos == 1 && (chart.low <= cur_stop_held || chart.close <= cur_stop_held)
+do_exit_short = prev_pos == -1 && (chart.high >= cur_stop_held || chart.close >= cur_stop_held)
+is_flat = (prev_pos == 0) || do_exit_long || do_exit_short
+
+// Update CHoCH tracker when flat
+is_choch = ready && is_flat && chart.close < prev_sup && chart.close < chart.open && body > 0.45 * rng && chart.volume > 1.20 * vol_ma
+cur_c_bar = select(is_choch, bar_index, prev_c_bar)
+cur_c_neck = select(is_choch, prev_sup, prev_c_neck)
+
+// L1 & S1 signals
+l1_cond = ready && is_flat && bull_regime && !na(rec_hl) && chart.close > bh && chart.close > chart.open && body >= 0.45 * rng && upper_wick <= 0.35 * rng && chart.volume >= 1.30 * vol_ma && rec_hl > (bl + 0.20 * bw)
+l1_sl_raw = select(ready && !na(rec_hl), math.max(rec_hl - 0.2 * atr_val, chart.close - 2.2 * atr_val), 0.0)
+l1_r_raw = math.max(0.005 * chart.close, chart.close - l1_sl_raw)
+l1_sl_pct = select(chart.close > 0.0, 100.0 * l1_r_raw / chart.close, 99.0)
+l1_ok = l1_cond && (max_sl_skip_pct <= 0.0 || l1_sl_pct <= max_sl_skip_pct)
+
+bars_since_choch = bar_index - cur_c_bar
+s1_cond = ready && is_flat && bear_regime && cur_c_bar > 0 && bars_since_choch >= 1 && bars_since_choch <= 10 && chart.high >= cur_c_neck * 0.995 && chart.close <= cur_c_neck * 1.005 && (upper_wick >= 0.80 * body || chart.close < chart.open) && chart.volume < 1.20 * vol_ma
+s1_sl_raw = select(ready, math.max(chart.high, cur_c_neck) + 0.4 * atr_val, 0.0)
+s1_r_raw = math.max(0.005 * chart.close, s1_sl_raw - chart.close)
+s1_sl_pct = select(chart.close > 0.0, 100.0 * s1_r_raw / chart.close, 99.0)
+s1_ok = !l1_ok && s1_cond && s1_r_raw <= 2.50 * atr_val && (max_sl_skip_pct <= 0.0 || s1_sl_pct <= max_sl_skip_pct)
+
+new_lev_l = select(l1_sl_pct <= tight_sl_10x_pct, 10, 5)
+new_lev_s = select(s1_sl_pct <= tight_sl_10x_pct, 10, 5)
+
+pos := select(l1_ok, 1, select(s1_ok, -1, select(do_exit_long || do_exit_short, 0, prev_pos)))
+entry_px := select(l1_ok || s1_ok, chart.close, select(do_exit_long || do_exit_short, 0.0, prev_entry))
+stop_px := select(l1_ok, chart.close - l1_r_raw, select(s1_ok, chart.close + s1_r_raw, select(do_exit_long || do_exit_short, 0.0, cur_stop_held)))
+init_r := select(l1_ok, l1_r_raw, select(s1_ok, s1_r_raw, select(do_exit_long || do_exit_short, 0.0, prev_r)))
+trail_armed := select(l1_ok || s1_ok || do_exit_long || do_exit_short, 0, select(arm_long_now || arm_short_now, 1, prev_armed))
+choch_bar := select(s1_ok, -999, cur_c_bar)
+choch_neck := select(s1_ok, 0.0, cur_c_neck)
+lev_mode := select(l1_ok, new_lev_l, select(s1_ok, new_lev_s, select(do_exit_long || do_exit_short, 0, prev_lev)))
+
+long_sig = select(l1_ok, chart.low, na)
+short_sig = select(s1_ok, chart.high, na)
 exit_sig = select(do_exit_long || do_exit_short, chart.close, na)
 active_stop = select(pos != 0 && stop_px > 0.0, stop_px, na)
-active_tp = select(pos != 0 && tp_px > 0.0, tp_px, na)
-plot(long_sig, id = "long_entry", title = "Long Entry", precision = "instrument", color_slot = "bull", width = 5, pane = "main")
-plot(short_sig, id = "short_entry", title = "Short Entry", precision = "instrument", color_slot = "bear", width = 5, pane = "main")
-plot(exit_sig, id = "exit_sig", title = "Exit Signal", precision = "instrument", color_slot = "mid", width = 4, pane = "main")
-plot(active_stop, id = "stop_line", title = "ATR Stop", precision = "instrument", color_slot = "stop", width = 1.2, style = "step", pane = "main")
-plot(active_tp, id = "tp_line", title = "ATR TP", precision = "instrument", color_slot = "tp", width = 1.0, style = "step", pane = "main")
-mark(title = "Long Signal", source = "long_entry", kind = "point", color_slot = "bull")
-mark(title = "Short Signal", source = "short_entry", kind = "point", color_slot = "bear")
-mark(title = "Exit Mark", source = "exit_sig", kind = "cross", color_slot = "mid")
+is_10x = lev_mode == 10
+
+plot(bh, id = "box_hi", title = "24H Box High", precision = "instrument", color_slot = "bear", width = 1.0, pane = "main")
+plot(bl, id = "box_lo", title = "24H Box Low", precision = "instrument", color_slot = "bull", width = 1.0, pane = "main")
+plot(htf_ema55, id = "htf_ema55", title = "4H EMA55 Proxy", precision = "instrument", color_slot = "mid", width = 1.4, pane = "main")
+fill(upper = "box_hi", lower = "box_lo", geometry = "series_band", color_slot = "band", opacity = 0.06)
+
+plot(is_10x, id = "lev_10x", title = "10X Active", display = "value", pane = "main")
+plot(long_sig, id = "long_entry", title = "L1 Long Entry", precision = "instrument", color_slot = "bull", width = 6, pane = "main")
+plot(short_sig, id = "short_entry", title = "S1 Short Entry", precision = "instrument", color_slot = "bear", width = 6, pane = "main")
+plot(exit_sig, id = "exit_sig", title = "M3 Exit", precision = "instrument", color_slot = "mid", width = 4, pane = "main")
+plot(active_stop, id = "stop_line", title = "Active Stop / 12H Trail", precision = "instrument", style_by = "lev_10x", true_color_slot = "tp", false_color_slot = "stop", width = 1.4, style = "step", pane = "main")
+
+mark(title = "L1 Long", source = "long_entry", kind = "point", color_slot = "bull")
+mark(title = "S1 Short", source = "short_entry", kind = "point", color_slot = "bear")
+mark(title = "M3 Exit", source = "exit_sig", kind = "cross", color_slot = "mid")
