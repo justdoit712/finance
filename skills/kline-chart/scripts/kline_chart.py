@@ -63,26 +63,24 @@ def load_defaults() -> dict[str, Any]:
         with open(DEFAULTS_PATH, "r", encoding="utf-8") as f:
             return json.load(f)
     return {
-        "title": "全球外汇与美元指数 K 线看板",
-        "default_symbol": "EURUSD",
+        "title": "人民币 / 日元汇率与美元强弱看板",
+        "default_symbol": "USDCNH",
         "default_provider": "fx",
-        "default_interval": "1h",
+        "default_interval": "1d",
         "default_range": "auto",
-        "default_strategy": "sma_crossover",
+        "default_strategy": "none",
         "default_refresh_seconds": 10,
         "color_scheme": "green_up",
         "default_host": "127.0.0.1",
         "default_port": 8765,
         "symbols": [
-            {"symbol": "EURUSD", "label": "欧元/美元"},
+            {"symbol": "USDCNH", "label": "离岸人民币"},
+            {"symbol": "USDCNY", "label": "在岸人民币"},
             {"symbol": "USDJPY", "label": "美元/日元"},
+            {"symbol": "DXY", "label": "美元指数"},
+            {"symbol": "EURUSD", "label": "欧元/美元"},
             {"symbol": "GBPUSD", "label": "英镑/美元"},
             {"symbol": "AUDUSD", "label": "澳元/美元"},
-            {"symbol": "USDCAD", "label": "美元/加元"},
-            {"symbol": "USDCHF", "label": "美元/瑞郎"},
-            {"symbol": "USDCNH", "label": "离岸人民币"},
-            {"symbol": "AUDJPY", "label": "澳元/日元"},
-            {"symbol": "DXY", "label": "美元指数"},
         ],
         "indicators": {
             "sma_fast": 20,
@@ -461,6 +459,24 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .ohlcv-legend { color: var(--muted); font-variant-numeric: tabular-nums; }
     .ohlcv-legend span { margin-right: 10px; color: var(--text); }
     .ohlcv-legend b { color: var(--muted); font-weight: 500; margin-right: 3px; }
+    .status-right { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .usd-card {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: rgba(240, 185, 11, 0.10); border: 1px solid rgba(240, 185, 11, 0.35);
+      border-radius: 4px; padding: 3px 9px; font-size: 12px; color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+    .usd-card:hover:not(:disabled) { background: rgba(240, 185, 11, 0.20); }
+    .usd-card.strong {
+      background: rgba(239, 83, 80, 0.14); border-color: rgba(239, 83, 80, 0.55);
+    }
+    .usd-card.weak {
+      background: rgba(38, 166, 154, 0.14); border-color: rgba(38, 166, 154, 0.55);
+    }
+    .usd-val { font-weight: 700; color: var(--accent); }
+    .usd-card.strong .usd-val { color: #ff8a80; }
+    .usd-card.weak .usd-val { color: #80cbc4; }
+    .usd-sub { color: var(--muted); font-size: 11px; }
     .live-badge { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--up); display: inline-block; }
     .dot.paused { background: var(--muted); }
@@ -486,8 +502,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="group">
         <select id="provider-select" title="数据源适配器">
           <option value="auto">源: 自动路由 (FX)</option>
-          <option value="fx">FX 融合 (Yahoo+Swissquote/东财)</option>
-          <option value="yahoo">Yahoo Finance (G7/DXY/CNH)</option>
+          <option value="fx">FX 融合 (多源路由+实时跳动)</option>
+          <option value="sina">新浪财经 (国内直连)</option>
+          <option value="yahoo">Yahoo Finance (G7/DXY/CNY)</option>
           <option value="eastmoney">东方财富 (直连/兜底)</option>
           <option value="twelvedata">Twelve Data (需Key)</option>
         </select>
@@ -548,9 +565,15 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <span class="bbo-pill" id="bbo-pill"></span>
         <div class="ohlcv-legend" id="ohlcv-legend"></div>
       </div>
-      <div class="live-badge">
-        <span class="dot" id="live-dot"></span>
-        <span id="live-text">初始化中...</span>
+      <div class="status-right">
+        <button class="usd-card" id="usd-card" style="display:none" title="点击查看美元指数 DXY 走势">
+          <span class="usd-val" id="usd-val">DXY --</span>
+          <span class="usd-sub" id="usd-sub">--</span>
+        </button>
+        <div class="live-badge">
+          <span class="dot" id="live-dot"></span>
+          <span id="live-text">初始化中...</span>
+        </div>
       </div>
     </div>
 
@@ -560,7 +583,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
 
     <div class="hint-footer">
-      <span>支持外汇代码: EURUSD / USDJPY / GBPUSD / USDCNH / AUDJPY / DXY / EUR/JPY | 滚轮缩放 & 拖拽平移</span>
+      <span>核心观察标的: 离岸人民币 USDCNH / 在岸人民币 USDCNY / 美元日元 USDJPY / 美元指数 DXY | 滚轮缩放 & 拖拽平移</span>
       <span id="meta-summary">--</span>
     </div>
   </div>
@@ -962,8 +985,33 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       state.lastPayload.markers = tick.markers || [];
       state.lastPayload.meta = meta;
       if (!state.lastCrosshairBar) updateLegend(newC, newV);
+      if (tick.usd_strength) renderUsdStrengthCard(tick.usd_strength);
 
       if (state.refreshSec > 0) setLiveStatus("", `实时轮询中 · 每 ${state.refreshSec}s · ${meta.updated_at}`);
+    }
+
+    function renderUsdStrengthCard(u) {
+      if (!u || typeof u.dxy !== "number") return;
+      const card = document.getElementById("usd-card");
+      card.style.display = "inline-flex";
+      card.classList.remove("strong", "weak");
+      if (u.tone === "strong" || u.tone === "bull") card.classList.add("strong");
+      else if (u.tone === "weak" || u.tone === "bear") card.classList.add("weak");
+      document.getElementById("usd-val").textContent = `DXY ${u.dxy.toFixed(2)} · ${u.regime}`;
+      document.getElementById("usd-sub").textContent = `近1年 ${u.pct_1y.toFixed(0)}%分位`;
+      card.title =
+        `美元指数 ${u.dxy} (${u.source}) | SMA20=${u.sma20} SMA60=${u.sma60} | ` +
+        `近1年区间 ${u.min_1y}~${u.max_1y} (均值 ${u.mean_1y}) | 点击切换查看 DXY K线`;
+    }
+
+    async function fetchUsdStrengthCard() {
+      if (state.isStatic) return;
+      try {
+        const resp = await fetch("/api/usd-strength");
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (!data.error) renderUsdStrengthCard(data);
+      } catch (_) {}
     }
 
     async function fetchTick() {
@@ -1006,6 +1054,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       }
     }
 
+    document.getElementById("usd-card").onclick = () => {
+      if (state.isStatic) return;
+      state.symbol = "DXY";
+      state.provider = "auto";
+      document.getElementById("custom-symbol").value = "";
+      renderToolbar();
+      fetchAndRender(false);
+    };
     document.getElementById("btn-load-symbol").onclick = () => {
       const val = document.getElementById("custom-symbol").value.trim();
       if (!val) return;
@@ -1044,7 +1100,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     applyColorScheme(false);
     renderToolbar();
     if (INITIAL_PAYLOAD) applyPayload(INITIAL_PAYLOAD, false);
-    else fetchAndRender(false);
+    else {
+      fetchAndRender(false);
+      fetchUsdStrengthCard();
+    }
     resetTimer();
   </script>
 </body>
@@ -1111,6 +1170,22 @@ def make_handler(defaults: dict[str, Any], app_config: dict[str, Any]):
                 self._send_bytes(200, "application/json; charset=utf-8", b'{"status":"ok"}')
                 return
 
+            if path == "/api/usd-strength":
+                try:
+                    usd_data = providers.compute_usd_strength_snapshot()
+                    self._send_bytes(
+                        200,
+                        "application/json; charset=utf-8",
+                        json.dumps(usd_data, ensure_ascii=False).encode("utf-8"),
+                    )
+                except Exception as exc:
+                    self._send_bytes(
+                        502,
+                        "application/json; charset=utf-8",
+                        json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"),
+                    )
+                return
+
             if path == "/assets/lightweight-charts.standalone.production.js":
                 if not LWC_JS_PATH.exists():
                     self._send_bytes(404, "text/plain; charset=utf-8", b"Lightweight Charts bundle not found")
@@ -1134,6 +1209,10 @@ def make_handler(defaults: dict[str, Any], app_config: dict[str, Any]):
                         default_provider=default_provider,
                     )
                     payload = build_kline_payload(raw_data, strategy=strategy, defaults=defaults)
+                    try:
+                        usd_data = providers.compute_usd_strength_snapshot()
+                    except Exception:
+                        usd_data = None
                     tick_out = {
                         "meta": payload["meta"],
                         "candle": payload["candles"][-1],
@@ -1143,6 +1222,7 @@ def make_handler(defaults: dict[str, Any], app_config: dict[str, Any]):
                             for k, v in payload["indicators"].items()
                         },
                         "markers": payload["markers"],
+                        "usd_strength": usd_data,
                     }
                     self._send_bytes(
                         200,

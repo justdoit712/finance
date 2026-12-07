@@ -3,7 +3,7 @@
 [![Branch: 04-forex](https://img.shields.io/badge/branch-04--forex-blue.svg)](https://github.com/justdoit712/finance/tree/04-forex)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-专用于全球外汇市场（G10 主流直盘/交叉盘、离岸人民币 `USDCNH` 与美元指数 `DXY`）的实时看盘、多源数据路由、宏观利差因子研究、衍生品定价与量化回测系统（全免费零付费订阅路线）。
+专用于宏观汇率观察与全球外汇投研：核心聚焦 **人民币/美元汇率 (`USDCNH` / `USDCNY`)**、**美元/日元汇率 (`USDJPY`)** 与 **美元强弱评估 (`DXY` 美元指数 + 均线/分位状态卡)**，同时完整兼容 G10 主流直盘/交叉盘、宏观利差因子与回测框架（全免费零付费订阅路线）。
 
 ---
 
@@ -24,14 +24,15 @@
 
 | 内部标准码 | 中文名称 | Swissquote BBO | Yahoo Finance | 东方财富 `secid` | Twelve Data | Dukascopy (Phase 2) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `USDCNH` | 美元/离岸人民币 | *走东财 `push2`* | `CNH=X`（备 `USDCNH=X`） | `133.USDCNH` | `USD/CNH` | `USD/CNH` |
+| `USDCNY` | 美元/在岸人民币 | — | `CNY=X`（备 `USDCNY=X`） | — | `USD/CNY` | — |
+| `USDJPY` | 美元/日元 | `USD/JPY` | `USDJPY=X` | `119.USDJPY` | `USD/JPY` | `USD/JPY` |
 | `DXY` | 美元指数 | *走东财 `push2` / Yahoo* | `DX-Y.NYB` | `100.UDI` | `DXY` | `DOLLARIDXUSD` |
 | `EURUSD` | 欧元/美元 | `EUR/USD` | `EURUSD=X` | `119.EURUSD` | `EUR/USD` | `EUR/USD` |
-| `USDJPY` | 美元/日元 | `USD/JPY` | `USDJPY=X` | `119.USDJPY` | `USD/JPY` | `USD/JPY` |
 | `GBPUSD` | 英镑/美元 | `GBP/USD` | `GBPUSD=X` | `119.GBPUSD` | `GBP/USD` | `GBP/USD` |
 | `AUDUSD` | 澳元/美元 | `AUD/USD` | `AUDUSD=X` | `119.AUDUSD` | `AUD/USD` | `AUD/USD` |
 | `USDCAD` | 美元/加元 | `USD/CAD` | `USDCAD=X` | `119.USDCAD` | `USD/CAD` | `USD/CAD` |
 | `USDCHF` | 美元/瑞郎 | `USD/CHF` | `USDCHF=X` | `119.USDCHF` | `USD/CHF` | `USD/CHF` |
-| `USDCNH` | 美元/离岸人民币 | *走东财 `push2`* | `CNH=X`（备 `USDCNH=X`） | `133.USDCNH` | `USD/CNH` | `USD/CNH` |
 | `AUDJPY` | 澳元/日元 | `AUD/JPY` | `AUDJPY=X` | `119.AUDJPY` | `AUD/JPY` | `AUD/JPY` |
 
 ---

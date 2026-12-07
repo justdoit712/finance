@@ -31,17 +31,17 @@ skills/kline-chart/
 > - **L2 历史底图（长缓存 10 分钟）**：主源 **Yahoo Finance**（自动将 `1h` 聚合为 `4h`），自动兜底 **东方财富 `push2his`**（免代理直连）及可选 **Twelve Data**（设置 `TWELVEDATA_API_KEY` 时启用，带 600s 缓存防限流）。
 > - **L1 实时跳动（`/api/tick` 每 10 秒）**：G10 直盘与交叉盘直连 **Swissquote 瑞讯银行 BBO**（顶部状态栏同步显示实时 **Bid / Ask / 点差 pips**）；`DXY` 与 `USDCNH` 自动路由至 **东方财富 `push2`** 实时快照。
 
+> 默认看盘定位为**宏观汇率观察**（非高频交易）：默认展示 `USDCNH` 日线与双均线，`strategy=none`（不叠加买卖点箭头，可随时开启），顶部状态栏实时显示 **美元强弱状态卡 (`DXY` + 均线位置 + 近 1 年分位)**，点击卡片直接切到美元指数走势。
+
 | 内部标准码 | 说明 | Swissquote BBO | Yahoo Finance | 东方财富 `secid` | Twelve Data |
 |---|---|---|---|---|---|
-| `EURUSD` | 欧元/美元 | `EUR/USD` | `EURUSD=X` | `119.EURUSD` | `EUR/USD` |
+| `USDCNH` | 美元/离岸人民币（默认） | *走东财 `push2`* | `CNH=X`（备 `USDCNH=X`） | `133.USDCNH` | `USD/CNH` |
+| `USDCNY` | 美元/在岸人民币 | — | `CNY=X`（备 `USDCNY=X`） | — | `USD/CNY` |
 | `USDJPY` | 美元/日元 | `USD/JPY` | `USDJPY=X` | `119.USDJPY` | `USD/JPY` |
+| `DXY` | 美元指数（强弱基准） | *走东财 `push2`* | `DX-Y.NYB` | `100.UDI` | `DXY` |
+| `EURUSD` | 欧元/美元 | `EUR/USD` | `EURUSD=X` | `119.EURUSD` | `EUR/USD` |
 | `GBPUSD` | 英镑/美元 | `GBP/USD` | `GBPUSD=X` | `119.GBPUSD` | `GBP/USD` |
 | `AUDUSD` | 澳元/美元 | `AUD/USD` | `AUDUSD=X` | `119.AUDUSD` | `AUD/USD` |
-| `USDCAD` | 美元/加元 | `USD/CAD` | `USDCAD=X` | `119.USDCAD` | `USD/CAD` |
-| `USDCHF` | 美元/瑞郎 | `USD/CHF` | `USDCHF=X` | `119.USDCHF` | `USD/CHF` |
-| `USDCNH` | 美元/离岸人民币 | *走东财 `push2`* | `CNH=X`（备 `USDCNH=X`） | `133.USDCNH` | `USD/CNH` |
-| `AUDJPY` | 澳元/日元 | `AUD/JPY` | `AUDJPY=X` | `119.AUDJPY` | `AUD/JPY` |
-| `DXY` | 美元指数 | *走东财 `push2`* | `DX-Y.NYB` | `100.UDI` | `DXY` |
 
 > 也支持直接输入任意 6 位交叉盘（如 `EURJPY`、`EUR/GBP`、`NZDUSD`）自动推断路由，或显式指定 `yahoo:EURUSD=X`、`eastmoney:100.UDI`、`twelvedata:EUR/USD`、`--csv path/to/ohlcv.csv`。
 

@@ -34,7 +34,7 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
 
-VALID_PROVIDERS = {"fx", "yahoo", "eastmoney", "twelvedata", "csv"}
+VALID_PROVIDERS = {"fx", "yahoo", "eastmoney", "sina", "twelvedata", "csv"}
 VALID_INTERVALS = {"1m", "2m", "5m", "15m", "30m", "1h", "4h", "1d", "1wk", "1mo"}
 INTRADAY_INTERVALS = {"1m", "2m", "5m", "15m", "30m", "1h", "4h"}
 VALID_RANGES = {"auto", "1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"}
@@ -65,6 +65,9 @@ EASTMONEY_QUOTE_URLS = [
     "http://push2.eastmoney.com/api/qt/stock/get",
     "https://push2.eastmoney.com/api/qt/stock/get",
 ]
+SINA_DAY_KLINE_URL = "https://vip.stock.finance.sina.com.cn/forex/api/jsonp.php/var=/NewForexService.getDayKLine"
+SINA_MIN_KLINE_URL = "https://vip.stock.finance.sina.com.cn/forex/api/jsonp.php/var=/NewForexService.getMinKline"
+SINA_HQ_URL = "https://hq.sinajs.cn/list="
 TWELVEDATA_URL = "https://api.twelvedata.com/time_series"
 
 _CN_TZ = timezone(timedelta(hours=8))
@@ -78,8 +81,9 @@ _FX_UNIVERSE: dict[str, dict[str, Any]] = {
         "yahoo": "DX-Y.NYB",
         "yahoo_alt": None,
         "eastmoney": "100.UDI",
+        "sina": "DINIW",
         "twelvedata": "DXY",
-        "swissquote": None,  # Swissquote 无 DXY，走东财 push2 / Yahoo
+        "swissquote": None,  # Swissquote 无 DXY，走新浪 / 东财 / Yahoo
         "display_name": "美元指数 (DXY)",
         "decimals": 3,
         "pip_size": 0.01,
@@ -91,6 +95,7 @@ _FX_UNIVERSE: dict[str, dict[str, Any]] = {
         "yahoo": "EURUSD=X",
         "yahoo_alt": None,
         "eastmoney": "119.EURUSD",
+        "sina": "fx_seurusd",
         "twelvedata": "EUR/USD",
         "swissquote": ("EUR", "USD"),
         "display_name": "欧元/美元 (EURUSD)",
@@ -104,6 +109,7 @@ _FX_UNIVERSE: dict[str, dict[str, Any]] = {
         "yahoo": "USDJPY=X",
         "yahoo_alt": None,
         "eastmoney": "119.USDJPY",
+        "sina": "fx_susdjpy",
         "twelvedata": "USD/JPY",
         "swissquote": ("USD", "JPY"),
         "display_name": "美元/日元 (USDJPY)",
@@ -117,6 +123,7 @@ _FX_UNIVERSE: dict[str, dict[str, Any]] = {
         "yahoo": "GBPUSD=X",
         "yahoo_alt": None,
         "eastmoney": "119.GBPUSD",
+        "sina": "fx_sgbpusd",
         "twelvedata": "GBP/USD",
         "swissquote": ("GBP", "USD"),
         "display_name": "英镑/美元 (GBPUSD)",
@@ -130,6 +137,7 @@ _FX_UNIVERSE: dict[str, dict[str, Any]] = {
         "yahoo": "AUDUSD=X",
         "yahoo_alt": None,
         "eastmoney": "119.AUDUSD",
+        "sina": "fx_saudusd",
         "twelvedata": "AUD/USD",
         "swissquote": ("AUD", "USD"),
         "display_name": "澳元/美元 (AUDUSD)",
@@ -143,6 +151,7 @@ _FX_UNIVERSE: dict[str, dict[str, Any]] = {
         "yahoo": "USDCAD=X",
         "yahoo_alt": None,
         "eastmoney": "119.USDCAD",
+        "sina": "fx_susdcad",
         "twelvedata": "USD/CAD",
         "swissquote": ("USD", "CAD"),
         "display_name": "美元/加元 (USDCAD)",
@@ -156,6 +165,7 @@ _FX_UNIVERSE: dict[str, dict[str, Any]] = {
         "yahoo": "USDCHF=X",
         "yahoo_alt": None,
         "eastmoney": "119.USDCHF",
+        "sina": "fx_susdchf",
         "twelvedata": "USD/CHF",
         "swissquote": ("USD", "CHF"),
         "display_name": "美元/瑞郎 (USDCHF)",
@@ -169,13 +179,29 @@ _FX_UNIVERSE: dict[str, dict[str, Any]] = {
         "yahoo": "CNH=X",
         "yahoo_alt": "USDCNH=X",
         "eastmoney": "133.USDCNH",
+        "sina": "fx_susdcnh",
         "twelvedata": "USD/CNH",
-        "swissquote": None,  # Swissquote 公开接口对 USD/CNH 易超时，默认走东财 push2
-        "prefer_history": "eastmoney",  # Yahoo CNH=X 日线仅返回单根，优先用东财 133.USDCNH
+        "swissquote": None,  # Swissquote 公开接口对 USD/CNH 易超时，默认走新浪 / 东财
+        "prefer_history": "sina_em",  # Yahoo CNH=X 日线仅返回单根，优先用新浪 / 东财
         "display_name": "美元/离岸人民币 (USDCNH)",
         "decimals": 4,
         "pip_size": 0.0001,
         "currency": "CNH",
+    },
+    "USDCNY": {
+        "base": "USD",
+        "quote": "CNY",
+        "yahoo": "CNY=X",
+        "yahoo_alt": "USDCNY=X",
+        "eastmoney": None,
+        "sina": "fx_susdcny",
+        "twelvedata": "USD/CNY",
+        "swissquote": None,
+        "prefer_history": "sina_yh",  # 新浪含 1994 至今完整日线及分时
+        "display_name": "美元/在岸人民币 (USDCNY)",
+        "decimals": 4,
+        "pip_size": 0.0001,
+        "currency": "CNY",
     },
     "AUDJPY": {
         "base": "AUD",
@@ -183,6 +209,7 @@ _FX_UNIVERSE: dict[str, dict[str, Any]] = {
         "yahoo": "AUDJPY=X",
         "yahoo_alt": None,
         "eastmoney": "119.AUDJPY",
+        "sina": "fx_saudjpy",
         "twelvedata": "AUD/JPY",
         "swissquote": ("AUD", "JPY"),
         "display_name": "澳元/日元 (AUDJPY)",
@@ -202,6 +229,9 @@ _FX_ALIASES: dict[str, str] = {
     "USDCNH=X": "USDCNH",
     "133.USDCNH": "USDCNH",
     "USD/CNH": "USDCNH",
+    "CNY=X": "USDCNY",
+    "USDCNY=X": "USDCNY",
+    "USD/CNY": "USDCNY",
 }
 
 _BUCKET_SECONDS = {
@@ -232,16 +262,20 @@ _EM_COOLDOWN_SECONDS = 120.0
 _EM_QUOTE_COOLDOWN_UNTIL = 0.0
 _EM_QUOTE_COOLDOWN_SECONDS = 60.0
 _HOST_TRUST_ENV_PREF: dict[str, bool] = {}
+_YAHOO_PREFERRED_HOST: str | None = None
+_USD_STRENGTH_CACHE: tuple[float, dict[str, Any]] | None = None
+USD_STRENGTH_TTL_SECONDS = 15.0
 
 
-def _http_get_json(
+def _http_get_text(
     url: str,
     params: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
-    timeout: int = 8,
+    timeout: int = 5,
     direct: bool = False,
-) -> dict[str, Any] | list[Any]:
-    hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json", "Connection": "close"}
+    encoding: str | None = None,
+) -> str:
+    hdrs = {"User-Agent": USER_AGENT, "Accept": "*/*", "Connection": "close"}
     if headers:
         hdrs.update(headers)
     if requests is not None:
@@ -260,7 +294,9 @@ def _http_get_json(
                     resp.raise_for_status()
                     if not direct:
                         _HOST_TRUST_ENV_PREF[host] = trust_env
-                    return resp.json()
+                    if encoding:
+                        resp.encoding = encoding
+                    return resp.text
             except (requests.exceptions.ProxyError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
                 last_exc = exc
                 continue
@@ -269,12 +305,26 @@ def _http_get_json(
     qs = urllib.parse.urlencode(params or {})
     full_url = f"{url}?{qs}" if qs else url
     req = urllib.request.Request(full_url, headers=hdrs)
+    dec_enc = encoding or "utf-8"
     if direct:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            return resp.read().decode(dec_enc, errors="replace")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        return resp.read().decode(dec_enc, errors="replace")
+
+
+def _http_get_json(
+    url: str,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: int = 5,
+    direct: bool = False,
+) -> dict[str, Any] | list[Any]:
+    hdrs = {"Accept": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    return json.loads(_http_get_text(url, params=params, headers=hdrs, timeout=timeout, direct=direct))
 
 
 def resolve_range(interval: str, range_str: str | None) -> str:
@@ -450,19 +500,27 @@ def _fetch_yahoo_single(
     resolved_range: str,
     decimals: int,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    global _YAHOO_PREFERRED_HOST
+
     encoded_sym = urllib.parse.quote(yahoo_sym, safe="")
     data: dict[str, Any] | None = None
     last_err: Exception | None = None
 
-    for host in YAHOO_HOSTS:
+    hosts = list(YAHOO_HOSTS)
+    if _YAHOO_PREFERRED_HOST in hosts:
+        hosts.remove(_YAHOO_PREFERRED_HOST)
+        hosts.insert(0, _YAHOO_PREFERRED_HOST)
+
+    for host in hosts:
         url = f"{host}/v8/finance/chart/{encoded_sym}"
         try:
             raw = _http_get_json(
                 url,
                 params={"interval": interval, "range": resolved_range, "includePrePost": "false"},
-                timeout=10,
+                timeout=6,
             )
             if isinstance(raw, dict):
+                _YAHOO_PREFERRED_HOST = host
                 data = raw
                 break
         except Exception as exc:
@@ -612,6 +670,8 @@ _EM_RANGE_LMT = {
 def _to_eastmoney_fx_secid(symbol: str) -> tuple[str, str, str, int, float, str]:
     spec = _resolve_fx_spec(symbol)
     if spec:
+        if not spec.get("eastmoney"):
+            raise ValueError(f"东方财富适配器不支持 {spec['code']}")
         return (
             spec["eastmoney"],
             spec["code"],
@@ -793,6 +853,218 @@ def fetch_eastmoney_snapshot(symbol: str) -> dict[str, Any]:
         "profile": "spot",
         "ts": int(last_bar["time"]) if isinstance(last_bar["time"], int) else int(time.time()),
         "source": "eastmoney(push2his-1m)",
+    }
+    with _CACHE_LOCK:
+        _TICK_CACHE[cache_key] = (now, out)
+    return out
+
+
+# ── 2.5 新浪财经外汇适配器（国内直连免代理，含人民币/日元/美元指数长历史） ────
+
+_SINA_DAILY_COUNT = {
+    "1d": 20,
+    "5d": 30,
+    "1mo": 30,
+    "3mo": 90,
+    "6mo": 180,
+    "1y": 265,
+    "2y": 530,
+    "5y": 1300,
+    "10y": 2600,
+    "ytd": 265,
+    "max": 5000,
+}
+
+_SINA_SCALE_MAP = {
+    "5m": "5",
+    "15m": "15",
+    "30m": "30",
+    "1h": "60",
+    "4h": "60",
+}
+
+
+def _to_sina_fx_symbol(symbol: str) -> tuple[str, str, str, int, float, str]:
+    spec = _resolve_fx_spec(symbol)
+    if spec:
+        sina_sym = spec.get("sina") or f"fx_s{spec['code'].lower()}"
+        return (
+            sina_sym,
+            spec["code"],
+            spec["currency"],
+            spec["decimals"],
+            spec["pip_size"],
+            spec["display_name"],
+        )
+    s = symbol.strip()
+    return s, s.upper(), "USD", 4, 0.0001, s.upper()
+
+
+def _group_daily_bars(bars: list[dict[str, Any]], interval: str) -> list[dict[str, Any]]:
+    if interval not in ("1wk", "1mo") or not bars:
+        return bars
+    grouped: dict[str, dict[str, Any]] = {}
+    for b in bars:
+        dt = datetime.strptime(str(b["time"]), "%Y-%m-%d")
+        g_key = f"{dt.isocalendar()[0]}-W{dt.isocalendar()[1]:02d}" if interval == "1wk" else str(b["time"])[:7]
+        cur = grouped.get(g_key)
+        if cur is None:
+            grouped[g_key] = dict(b)
+        else:
+            cur["time"] = b["time"]
+            cur["high"] = max(cur["high"], b["high"])
+            cur["low"] = min(cur["low"], b["low"])
+            cur["close"] = b["close"]
+            cur["volume"] += b["volume"]
+    return list(grouped.values())
+
+
+def fetch_sina_fx_ohlcv(symbol: str, interval: str = "1d", range_str: str | None = "auto") -> dict[str, Any]:
+    """拉取新浪财经外汇历史日线或日内分时 K 线（免 Key、国内直连）。"""
+    sina_sym, clean_code, currency, decimals, pip_size, display_name = _to_sina_fx_symbol(symbol)
+    resolved_range = resolve_range(interval, range_str)
+    sina_headers = {"Referer": "https://finance.sina.com.cn/"}
+
+    if interval in ("1d", "1wk", "1mo"):
+        text = _http_get_text(
+            SINA_DAY_KLINE_URL,
+            params={"symbol": sina_sym},
+            headers=sina_headers,
+            timeout=6,
+            direct=True,
+        )
+        q1, q2 = text.find('"'), text.rfind('"')
+        if q1 < 0 or q2 <= q1:
+            raise RuntimeError(f"新浪外汇日线返回为空 ({sina_sym})")
+        rows = [r for r in text[q1 + 1 : q2].split("|") if r.strip()]
+        raw_bars: list[dict[str, Any]] = []
+        # 新浪 getDayKLine 字段顺序: date, open, low, high, close
+        for r in rows:
+            parts = [p.strip() for p in r.split(",")]
+            if len(parts) < 5 or not parts[0]:
+                continue
+            dt_str = parts[0][:10]
+            try:
+                ts = int(datetime.strptime(dt_str, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
+            except ValueError:
+                continue
+            raw_bars.append(
+                {
+                    "ts": ts,
+                    "date_str": dt_str,
+                    "open": parts[1],
+                    "low": parts[2],
+                    "high": parts[3],
+                    "close": parts[4],
+                    "volume": 0.0,
+                }
+            )
+        bars = _sanitize_bars(raw_bars, is_intraday=False, decimals=decimals)
+        limit_n = _SINA_DAILY_COUNT.get(resolved_range, 265)
+        if len(bars) > limit_n:
+            bars = bars[-limit_n:]
+        if interval in ("1wk", "1mo"):
+            bars = _group_daily_bars(bars, interval)
+        is_intraday = False
+    elif interval in _SINA_SCALE_MAP:
+        scale = _SINA_SCALE_MAP[interval]
+        datalen = 480 if interval == "4h" else min(_EM_RANGE_LMT.get(resolved_range, 240), 500)
+        text = _http_get_text(
+            SINA_MIN_KLINE_URL,
+            params={"symbol": sina_sym, "scale": scale, "datalen": str(datalen)},
+            headers=sina_headers,
+            timeout=6,
+            direct=True,
+        )
+        p1, p2 = text.find("["), text.rfind("]")
+        if p1 < 0 or p2 <= p1:
+            raise RuntimeError(f"新浪外汇分时不支持或返回为空 ({sina_sym})")
+        rows = json.loads(text[p1 : p2 + 1])
+        raw_bars = []
+        for row in rows:
+            dt_str = str(row.get("d", "")).strip()
+            if not dt_str:
+                continue
+            try:
+                ts = int(datetime.strptime(dt_str[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=_CN_TZ).timestamp())
+            except ValueError:
+                continue
+            raw_bars.append(
+                {
+                    "ts": ts,
+                    "open": row.get("o"),
+                    "high": row.get("h"),
+                    "low": row.get("l"),
+                    "close": row.get("c"),
+                    "volume": 0.0,
+                }
+            )
+        bars = _sanitize_bars(raw_bars, is_intraday=True, decimals=decimals)
+        if interval == "4h" and bars:
+            bars = _resample_intraday_bars(bars, 14400, decimals=decimals)
+        is_intraday = True
+    else:
+        raise ValueError(f"新浪外汇接口不支持周期 '{interval}'")
+
+    if not bars:
+        raise RuntimeError(f"新浪外汇在 {sina_sym} ({interval}) 下无有效 K 线")
+
+    return {
+        "provider": "sina",
+        "symbol": clean_code,
+        "display_name": display_name,
+        "currency": currency,
+        "exchange": "FX",
+        "decimals": decimals,
+        "pip_size": pip_size,
+        "interval": interval,
+        "range": range_str or "auto",
+        "resolved_range": resolved_range,
+        "is_intraday": is_intraday,
+        "last_price": bars[-1]["close"],
+        "prev_close": bars[-2]["close"] if len(bars) >= 2 else bars[0]["open"],
+        "bars": bars,
+        "source": "sina(1h->4h)" if interval == "4h" else "sina",
+    }
+
+
+def fetch_sina_fx_quote(symbol: str) -> dict[str, Any]:
+    """拉取新浪 hq.sinajs.cn 实时汇率快照（免 Key、国内直连）。"""
+    sina_sym, clean_code, _, decimals, pip_size, _ = _to_sina_fx_symbol(symbol)
+    cache_key = f"sina:{sina_sym}"
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _TICK_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < TICK_CACHE_TTL_SECONDS:
+            return cached[1]
+
+    text = _http_get_text(
+        f"{SINA_HQ_URL}{urllib.parse.quote(sina_sym)}",
+        headers={"Referer": "https://finance.sina.com.cn/"},
+        timeout=5,
+        direct=True,
+        encoding="gbk",
+    )
+    q1, q2 = text.find('"'), text.rfind('"')
+    if q1 < 0 or q2 <= q1:
+        raise RuntimeError(f"新浪实时汇率返回为空 ({sina_sym})")
+    parts = text[q1 + 1 : q2].split(",")
+    if len(parts) < 2 or not _is_finite(parts[1]) or float(parts[1]) <= 0:
+        raise RuntimeError(f"新浪实时汇率字段无效 ({sina_sym})")
+
+    mid = round(float(parts[1]), decimals)
+    out = {
+        "symbol": clean_code,
+        "bid": None,
+        "ask": None,
+        "mid": mid,
+        "spread": None,
+        "spread_pips": None,
+        "pip_size": pip_size,
+        "decimals": decimals,
+        "profile": "spot",
+        "ts": int(time.time()),
+        "source": "sina(hq)",
     }
     with _CACHE_LOCK:
         _TICK_CACHE[cache_key] = (now, out)
@@ -982,14 +1254,101 @@ def fetch_swissquote_quote(symbol: str) -> dict[str, Any]:
 
 
 def fetch_fx_live_quote(symbol: str) -> dict[str, Any]:
-    """L1 实时报价总入口：G10/交叉盘优先 Swissquote BBO，DXY/USDCNH 及异常时走东财 push2。"""
+    """L1 实时报价总入口：G10/交叉盘优先 Swissquote BBO，人民币/DXY 优先新浪直连，逐级兜底。"""
     spec = _resolve_fx_spec(symbol)
+    clean_code = spec["code"] if spec else symbol.strip().upper()
     if spec and spec.get("swissquote"):
         try:
-            return fetch_swissquote_quote(spec["code"])
+            return fetch_swissquote_quote(clean_code)
         except Exception:
             pass
-    return fetch_eastmoney_snapshot(symbol)
+    try:
+        return fetch_sina_fx_quote(clean_code)
+    except Exception:
+        pass
+    if spec and spec.get("eastmoney"):
+        try:
+            return fetch_eastmoney_snapshot(clean_code)
+        except Exception:
+            pass
+    elif not spec:
+        return fetch_eastmoney_snapshot(symbol)
+
+    yh = fetch_yahoo_ohlcv(clean_code, interval="1d", range_str="5d")
+    decimals = int(yh.get("decimals", 4))
+    return {
+        "symbol": yh["symbol"],
+        "bid": None,
+        "ask": None,
+        "mid": round(float(yh["last_price"]), decimals),
+        "spread": None,
+        "spread_pips": None,
+        "pip_size": yh.get("pip_size", 0.0001),
+        "decimals": decimals,
+        "profile": "spot",
+        "ts": int(time.time()),
+        "source": "yahoo(spot)",
+    }
+
+
+def compute_usd_strength_snapshot() -> dict[str, Any]:
+    """计算美元指数 (DXY) 实时强弱状态：均线位置 + 近 1 年百分位 + Z-Score。"""
+    global _USD_STRENGTH_CACHE
+
+    now = time.time()
+    with _CACHE_LOCK:
+        if _USD_STRENGTH_CACHE and (now - _USD_STRENGTH_CACHE[0]) < USD_STRENGTH_TTL_SECONDS:
+            return _USD_STRENGTH_CACHE[1]
+
+    hist = _get_fx_history("DXY", interval="1d", range_str="1y", force_refresh=False)
+    bars = hist["bars"]
+    closes = [float(b["close"]) for b in bars]
+    try:
+        q = fetch_fx_live_quote("DXY")
+        dxy = float(q["mid"])
+        live_source = q["source"]
+    except Exception:
+        dxy = float(hist["last_price"])
+        live_source = hist.get("source", "yahoo")
+
+    n = len(closes)
+    sma20 = sum(closes[-20:]) / min(n, 20) if n else dxy
+    sma60 = sum(closes[-60:]) / min(n, 60) if n else dxy
+    mean_1y = sum(closes) / n if n else dxy
+    var_1y = sum((v - mean_1y) ** 2 for v in closes) / n if n else 0.0
+    std_1y = math.sqrt(var_1y)
+    min_1y = min(closes) if closes else dxy
+    max_1y = max(closes) if closes else dxy
+    pct_1y = (sum(1 for v in closes if v <= dxy) / n * 100.0) if n else 50.0
+    z_1y = ((dxy - mean_1y) / std_1y) if std_1y > 0 else 0.0
+
+    if dxy > sma20 and dxy > sma60 and pct_1y >= 70.0:
+        regime, tone = "美元强势", "strong"
+    elif dxy > sma20 and dxy > sma60:
+        regime, tone = "美元偏强", "bull"
+    elif dxy < sma20 and dxy < sma60 and pct_1y <= 30.0:
+        regime, tone = "美元弱势", "weak"
+    elif dxy < sma20 and dxy < sma60:
+        regime, tone = "美元偏弱", "bear"
+    else:
+        regime, tone = "中性震荡", "neutral"
+
+    out = {
+        "dxy": round(dxy, 3),
+        "sma20": round(sma20, 3),
+        "sma60": round(sma60, 3),
+        "mean_1y": round(mean_1y, 3),
+        "min_1y": round(min_1y, 3),
+        "max_1y": round(max_1y, 3),
+        "pct_1y": round(pct_1y, 1),
+        "z_1y": round(z_1y, 2),
+        "regime": regime,
+        "tone": tone,
+        "source": live_source,
+    }
+    with _CACHE_LOCK:
+        _USD_STRENGTH_CACHE = (now, out)
+    return out
 
 
 # ── 5. 动静分离融合管道 (provider="fx") ───────────────────────────────────────
@@ -1013,15 +1372,28 @@ def _get_fx_history(
             if cached and (now - cached[0]) < HIST_CACHE_TTL_SECONDS:
                 return cached[1]
 
-    prefer_em = bool(spec and spec.get("prefer_history") == "eastmoney")
-    if prefer_em:
+    prefer = spec.get("prefer_history") if spec else None
+    if prefer == "sina_em":
         candidates: list[tuple[str, Any]] = [
+            ("sina", lambda: fetch_sina_fx_ohlcv(clean_code, interval=interval, range_str=range_str)),
             ("eastmoney", lambda: fetch_eastmoney_ohlcv(clean_code, interval=interval, range_str=range_str)),
             ("yahoo", lambda: fetch_yahoo_ohlcv(clean_code, interval=interval, range_str=range_str)),
+        ]
+    elif prefer == "sina_yh":
+        candidates = [
+            ("sina", lambda: fetch_sina_fx_ohlcv(clean_code, interval=interval, range_str=range_str)),
+            ("yahoo", lambda: fetch_yahoo_ohlcv(clean_code, interval=interval, range_str=range_str)),
+        ]
+    elif clean_code == "DXY" and interval in ("1d", "1wk", "1mo"):
+        candidates = [
+            ("sina", lambda: fetch_sina_fx_ohlcv(clean_code, interval=interval, range_str=range_str)),
+            ("yahoo", lambda: fetch_yahoo_ohlcv(clean_code, interval=interval, range_str=range_str)),
+            ("eastmoney", lambda: fetch_eastmoney_ohlcv(clean_code, interval=interval, range_str=range_str)),
         ]
     else:
         candidates = [
             ("yahoo", lambda: fetch_yahoo_ohlcv(clean_code, interval=interval, range_str=range_str)),
+            ("sina", lambda: fetch_sina_fx_ohlcv(clean_code, interval=interval, range_str=range_str)),
             ("eastmoney", lambda: fetch_eastmoney_ohlcv(clean_code, interval=interval, range_str=range_str)),
         ]
     if os.getenv("TWELVEDATA_API_KEY"):
@@ -1278,6 +1650,8 @@ def fetch_ohlcv(
         result = fetch_yahoo_ohlcv(sym, interval=interval, range_str=range_str)
     elif prov == "eastmoney":
         result = fetch_eastmoney_ohlcv(sym, interval=interval, range_str=range_str)
+    elif prov == "sina":
+        result = fetch_sina_fx_ohlcv(sym, interval=interval, range_str=range_str)
     elif prov == "twelvedata":
         result = fetch_twelvedata_ohlcv(sym, interval=interval, range_str=range_str)
     elif prov == "csv":
