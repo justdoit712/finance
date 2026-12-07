@@ -16,7 +16,8 @@
     {"symbol": "DXY", "label": "美元指数"},
     {"symbol": "EURUSD", "label": "欧元/美元"},
     {"symbol": "GBPUSD", "label": "英镑/美元"},
-    {"symbol": "AUDUSD", "label": "澳元/美元"}
+    {"symbol": "AUDUSD", "label": "澳元/美元"},
+    {"symbol": "USDTCNH", "label": "USDT/CNH"}
   ],
   "indicators": {
     "sma_fast": 20,

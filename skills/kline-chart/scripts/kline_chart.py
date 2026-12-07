@@ -81,6 +81,7 @@ def load_defaults() -> dict[str, Any]:
             {"symbol": "EURUSD", "label": "欧元/美元"},
             {"symbol": "GBPUSD", "label": "英镑/美元"},
             {"symbol": "AUDUSD", "label": "澳元/美元"},
+            {"symbol": "USDTCNH", "label": "USDT/CNH"},
         ],
         "indicators": {
             "sma_fast": 20,
@@ -486,6 +487,23 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .spread-card:hover:not(:disabled) { background: #2a2e39; }
     .spread-card .lbl { color: var(--muted); }
     .spread-card .val { font-weight: 600; color: var(--accent); }
+    .usdt-card {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: rgba(240, 185, 11, 0.08); border: 1px solid rgba(240, 185, 11, 0.30);
+      border-radius: 4px; padding: 3px 9px; font-size: 12px; color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+    .usdt-card:hover:not(:disabled) { background: rgba(240, 185, 11, 0.18); }
+    .usdt-card.pos {
+      background: rgba(239, 83, 80, 0.14); border-color: rgba(239, 83, 80, 0.55);
+    }
+    .usdt-card.neg {
+      background: rgba(38, 166, 154, 0.14); border-color: rgba(38, 166, 154, 0.55);
+    }
+    .usdt-val { font-weight: 700; color: var(--text); }
+    .usdt-prem { font-weight: 700; font-size: 11px; color: var(--accent); }
+    .usdt-card.pos .usdt-prem { color: #ff8a80; }
+    .usdt-card.neg .usdt-prem { color: #80cbc4; }
     .live-badge { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--up); display: inline-block; }
     .dot.paused { background: var(--muted); }
@@ -582,6 +600,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <button class="usd-card" id="usd-card" style="display:none" title="点击查看美元指数 DXY 走势">
           <span class="usd-val" id="usd-val">DXY --</span>
           <span class="usd-sub" id="usd-sub">--</span>
+        </button>
+        <button class="usdt-card" id="usdt-card" style="display:none" title="点击查看 USDTCNH 理论折算 K 线">
+          <span class="usdt-val" id="usdt-val">USDT/CNY --</span>
+          <span class="usdt-prem" id="usdt-prem">溢价 --</span>
         </button>
         <div class="live-badge">
           <span class="dot" id="live-dot"></span>
@@ -1003,8 +1025,36 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
       state.lastPayload.meta = meta;
       if (tick.usd_strength) renderUsdStrengthCard(tick.usd_strength);
+      if (tick.usdt_cny) renderUsdtCnyCard(tick.usdt_cny);
 
       if (state.refreshSec > 0) setLiveStatus("", `实时轮询中 · 每 ${state.refreshSec}s · ${meta.updated_at}`);
+    }
+
+    function renderUsdtCnyCard(u) {
+      if (!u || typeof u.c2c_buy !== "number" || typeof u.c2c_sell !== "number") return;
+      const card = document.getElementById("usdt-card");
+      card.style.display = "inline-flex";
+      card.classList.remove("pos", "neg");
+      if (u.premium_pct > 0.01) card.classList.add("pos");
+      else if (u.premium_pct < -0.01) card.classList.add("neg");
+      const sign = u.premium_pct > 0 ? "+" : "";
+      const depegSign = u.depeg_pct > 0 ? "+" : "";
+      document.getElementById("usdt-val").textContent = `USDT/CNY 买${u.c2c_buy.toFixed(2)} / 卖${u.c2c_sell.toFixed(2)}`;
+      document.getElementById("usdt-prem").textContent = `溢价 ${sign}${u.premium_pct.toFixed(2)}%`;
+      card.title =
+        `数据源: ${u.c2c_source} (买${u.c2c_buy} / 卖${u.c2c_sell} / 均${u.c2c_mid}) | ` +
+        `理论折算 ${u.theoretical} (USDCNH ${u.usdcnh} × USDT/USD ${u.usdt_usd}, 锚定偏离 ${depegSign}${u.depeg_pct}%) | ` +
+        `更新: ${u.updated_at} | 点击查看 USDTCNH 折算 K 线`;
+    }
+
+    async function fetchUsdtCnyCard() {
+      if (state.isStatic) return;
+      try {
+        const resp = await fetch("/api/usdt-cny");
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (!data.error) renderUsdtCnyCard(data);
+      } catch (_) {}
     }
 
     function renderCnhCnyCard(s) {
@@ -1100,6 +1150,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       renderToolbar();
       fetchAndRender(false);
     };
+    document.getElementById("usdt-card").onclick = () => {
+      if (state.isStatic) return;
+      state.symbol = "USDTCNH";
+      state.provider = "auto";
+      document.getElementById("custom-symbol").value = "";
+      renderToolbar();
+      fetchAndRender(false);
+    };
     document.getElementById("btn-load-symbol").onclick = () => {
       const val = document.getElementById("custom-symbol").value.trim();
       if (!val) return;
@@ -1141,6 +1199,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     else {
       fetchAndRender(false);
       fetchUsdStrengthCard();
+      fetchUsdtCnyCard();
     }
     resetTimer();
   </script>
@@ -1224,6 +1283,24 @@ def make_handler(defaults: dict[str, Any], app_config: dict[str, Any]):
                     )
                 return
 
+            if path == "/api/usdt-cny":
+                qs = urllib.parse.parse_qs(parsed.query)
+                force_refresh = (qs.get("refresh", ["0"])[0] == "1")
+                try:
+                    c2c_data = providers.compute_usdt_cny_premium(force_refresh=force_refresh)
+                    self._send_bytes(
+                        200,
+                        "application/json; charset=utf-8",
+                        json.dumps(c2c_data, ensure_ascii=False).encode("utf-8"),
+                    )
+                except Exception as exc:
+                    self._send_bytes(
+                        502,
+                        "application/json; charset=utf-8",
+                        json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"),
+                    )
+                return
+
             if path == "/assets/lightweight-charts.standalone.production.js":
                 if not LWC_JS_PATH.exists():
                     self._send_bytes(404, "text/plain; charset=utf-8", b"Lightweight Charts bundle not found")
@@ -1251,6 +1328,10 @@ def make_handler(defaults: dict[str, Any], app_config: dict[str, Any]):
                         usd_data = providers.compute_usd_strength_snapshot()
                     except Exception:
                         usd_data = None
+                    try:
+                        usdt_data = providers.compute_usdt_cny_premium()
+                    except Exception:
+                        usdt_data = None
                     tick_out = {
                         "meta": payload["meta"],
                         "candle": payload["candles"][-1],
@@ -1261,6 +1342,7 @@ def make_handler(defaults: dict[str, Any], app_config: dict[str, Any]):
                         },
                         "markers": payload["markers"],
                         "usd_strength": usd_data,
+                        "usdt_cny": usdt_data,
                     }
                     self._send_bytes(
                         200,

@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import statistics
 import threading
 import time
 import urllib.parse
@@ -68,6 +69,10 @@ EASTMONEY_QUOTE_URLS = [
 SINA_DAY_KLINE_URL = "https://vip.stock.finance.sina.com.cn/forex/api/jsonp.php/var=/NewForexService.getDayKLine"
 SINA_MIN_KLINE_URL = "https://vip.stock.finance.sina.com.cn/forex/api/jsonp.php/var=/NewForexService.getMinKline"
 SINA_HQ_URL = "https://hq.sinajs.cn/list="
+OKX_C2C_URL = "https://www.okx.com/v3/c2c/tradingOrders/books"
+OKX_TICKER_URL = "https://www.okx.com/api/v5/market/ticker"
+OKX_CANDLES_URL = "https://www.okx.com/api/v5/market/candles"
+BINANCE_P2P_URL = "https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search"
 TWELVEDATA_URL = "https://api.twelvedata.com/time_series"
 
 _CN_TZ = timezone(timedelta(hours=8))
@@ -265,13 +270,17 @@ _HOST_TRUST_ENV_PREF: dict[str, bool] = {}
 _YAHOO_PREFERRED_HOST: str | None = None
 _USD_STRENGTH_CACHE: tuple[float, dict[str, Any]] | None = None
 USD_STRENGTH_TTL_SECONDS = 15.0
+_C2C_CACHE: tuple[float, dict[str, Any]] | None = None
+C2C_CACHE_TTL_SECONDS = 30.0
 
 
-def _http_get_text(
+def _http_request_text(
+    method: str,
     url: str,
     params: dict[str, Any] | None = None,
+    json_body: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
-    timeout: int = 5,
+    timeout: int = 6,
     direct: bool = False,
     encoding: str | None = None,
 ) -> str:
@@ -290,7 +299,14 @@ def _http_get_text(
             try:
                 with requests.Session() as sess:
                     sess.trust_env = trust_env
-                    resp = sess.get(url, params=params, headers=hdrs, timeout=timeout)
+                    resp = sess.request(
+                        method,
+                        url,
+                        params=params,
+                        json=json_body,
+                        headers=hdrs,
+                        timeout=timeout,
+                    )
                     resp.raise_for_status()
                     if not direct:
                         _HOST_TRUST_ENV_PREF[host] = trust_env
@@ -304,7 +320,11 @@ def _http_get_text(
             raise last_exc
     qs = urllib.parse.urlencode(params or {})
     full_url = f"{url}?{qs}" if qs else url
-    req = urllib.request.Request(full_url, headers=hdrs)
+    data_bytes = None
+    if json_body is not None:
+        data_bytes = json.dumps(json_body).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(full_url, data=data_bytes, headers=hdrs, method=method)
     dec_enc = encoding or "utf-8"
     if direct:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -312,6 +332,30 @@ def _http_get_text(
             return resp.read().decode(dec_enc, errors="replace")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode(dec_enc, errors="replace")
+
+
+def _http_get_text(
+    url: str,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: int = 5,
+    direct: bool = False,
+    encoding: str | None = None,
+) -> str:
+    return _http_request_text("GET", url, params=params, headers=headers, timeout=timeout, direct=direct, encoding=encoding)
+
+
+def _http_post_json(
+    url: str,
+    json_body: dict[str, Any],
+    headers: dict[str, str] | None = None,
+    timeout: int = 6,
+    direct: bool = False,
+) -> dict[str, Any] | list[Any]:
+    hdrs = {"Accept": "application/json", "Content-Type": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    return json.loads(_http_request_text("POST", url, json_body=json_body, headers=hdrs, timeout=timeout, direct=direct))
 
 
 def _http_get_json(
@@ -1444,6 +1488,345 @@ def compute_usd_strength_snapshot() -> dict[str, Any]:
     return out
 
 
+# ── 4.5 人民币/USDT 场外溢价监控 & USDTCNH 折算 K 线 ─────────────────────────
+
+_OKX_BAR_MAP = {
+    "1m": "1m",
+    "5m": "5m",
+    "15m": "15m",
+    "30m": "30m",
+    "1h": "1H",
+    "4h": "4H",
+    "1d": "1D",
+    "1wk": "1W",
+    "1mo": "1M",
+}
+
+
+def _clean_c2c_top_median(prices: list[float], top_n: int = 5) -> float:
+    if not prices:
+        raise ValueError("有效场外挂单数量不足")
+    sample = prices[:top_n]
+    return round(float(statistics.median(sample)), 4)
+
+
+def fetch_okx_c2c_usdt_cny() -> dict[str, Any]:
+    """拉取 OKX C2C USDT/CNY 盘口（跳过置顶与极小额挂单，取有效前 5 档中位数）。"""
+    def _extract_side(side: str) -> tuple[float, int]:
+        raw_text = _http_request_text(
+            "GET",
+            OKX_C2C_URL,
+            params={
+                "quoteCurrency": "cny",
+                "baseCurrency": "usdt",
+                "side": side,
+                "paymentMethod": "all",
+                "userType": "all",
+                "showTrade": "false",
+                "receivingAds": "false",
+                "showFollow": "false",
+                "showAlreadyTraded": "false",
+                "isAbleFilter": "false",
+            },
+            headers={"Accept": "application/json"},
+            timeout=8,
+            direct=False,
+        )
+        data = json.loads(raw_text)
+        rows = (data.get("data") or {}).get(side) or []
+        valid_prices: list[float] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if row.get("boostType") or row.get("isTop"):
+                continue
+            promo = row.get("promoBadgeInfoVo")
+            if isinstance(promo, dict) and promo.get("badgeList"):
+                continue
+            px_raw = row.get("price")
+            if not _is_finite(px_raw) or float(px_raw) <= 0:
+                continue
+            avail = float(row.get("availableAmount") or 0)
+            min_amt = float(row.get("quoteMinAmountPerOrder") or 0)
+            max_amt = float(row.get("quoteMaxAmountPerOrder") or 0)
+            if avail < 100.0 or max_amt < 1000.0 or (max_amt > 0 and min_amt > max_amt):
+                continue
+            valid_prices.append(float(px_raw))
+        return _clean_c2c_top_median(valid_prices, top_n=5), len(valid_prices)
+
+    # OKX side=sell 为商家卖单（用户买 U 价 c2c_buy）；side=buy 为商家买单（用户卖 U 价 c2c_sell）
+    c2c_buy, n_buy = _extract_side("sell")
+    c2c_sell, n_sell = _extract_side("buy")
+    return {
+        "c2c_buy": c2c_buy,
+        "c2c_sell": c2c_sell,
+        "valid_buy_count": n_buy,
+        "valid_sell_count": n_sell,
+        "c2c_source": "OKX C2C",
+    }
+
+
+def fetch_binance_p2p_usdt_cny() -> dict[str, Any]:
+    """拉取 Binance P2P USDT/CNY 商家盘口（跳过置顶与极小额挂单，取有效前 5 档中位数）。"""
+    def _extract_side(trade_type: str) -> tuple[float, int]:
+        data = _http_post_json(
+            BINANCE_P2P_URL,
+            json_body={
+                "fiat": "CNY",
+                "page": 1,
+                "rows": 20,
+                "tradeType": trade_type,
+                "asset": "USDT",
+                "countries": [],
+                "proMerchantAds": False,
+                "shieldMerchantAds": False,
+                "filterType": "all",
+                "publisherType": "merchant",
+            },
+            timeout=8,
+            direct=False,
+        )
+        rows = (data.get("data") or []) if isinstance(data, dict) else []
+        valid_prices: list[float] = []
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            if item.get("privilegeType") is not None:
+                continue
+            adv = item.get("adv") or {}
+            px_raw = adv.get("price")
+            if not _is_finite(px_raw) or float(px_raw) <= 0:
+                continue
+            avail = float(adv.get("tradableQuantity") or 0)
+            min_amt = float(adv.get("minSingleTransAmount") or 0)
+            max_amt = float(adv.get("maxSingleTransAmount") or 0)
+            if avail < 100.0 or max_amt < 1000.0 or (max_amt > 0 and min_amt > max_amt):
+                continue
+            valid_prices.append(float(px_raw))
+        return _clean_c2c_top_median(valid_prices, top_n=5), len(valid_prices)
+
+    c2c_buy, n_buy = _extract_side("BUY")
+    c2c_sell, n_sell = _extract_side("SELL")
+    return {
+        "c2c_buy": c2c_buy,
+        "c2c_sell": c2c_sell,
+        "valid_buy_count": n_buy,
+        "valid_sell_count": n_sell,
+        "c2c_source": "Binance P2P",
+    }
+
+
+def fetch_usdt_usd_quote() -> tuple[float, str]:
+    """拉取 USDT/USD 实时价格（优先 OKX SPOT，兜底 Yahoo USDT-USD）。"""
+    try:
+        raw = _http_get_json(OKX_TICKER_URL, params={"instId": "USDT-USD"}, timeout=6, direct=False)
+        if isinstance(raw, dict) and raw.get("code") == "0" and raw.get("data"):
+            px = raw["data"][0].get("last")
+            if _is_finite(px) and float(px) > 0:
+                return round(float(px), 5), "OKX(USDT-USD)"
+    except Exception:
+        pass
+    _, bars = _fetch_yahoo_single("USDT-USD", "1d", "5d", 5)
+    return round(float(bars[-1]["close"]), 5), "Yahoo(USDT-USD)"
+
+
+def compute_usdt_cny_premium(force_refresh: bool = False) -> dict[str, Any]:
+    """计算 USDT/CNY 场外买/卖价、理论折算价及相对 USDCNH 的溢价率（30s 缓存）。"""
+    global _C2C_CACHE
+
+    now = time.time()
+    if not force_refresh:
+        with _CACHE_LOCK:
+            if _C2C_CACHE and (now - _C2C_CACHE[0]) < C2C_CACHE_TTL_SECONDS:
+                return _C2C_CACHE[1]
+
+    c2c_data: dict[str, Any] | None = None
+    errors: list[str] = []
+    for name, fn in (("okx", fetch_okx_c2c_usdt_cny), ("binance", fetch_binance_p2p_usdt_cny)):
+        try:
+            c2c_data = fn()
+            break
+        except Exception as exc:
+            errors.append(f"{name}: {exc}")
+
+    if c2c_data is None:
+        with _CACHE_LOCK:
+            if _C2C_CACHE:
+                return _C2C_CACHE[1]
+        raise RuntimeError(f"OKX C2C 与 Binance P2P 均不可用: {'; '.join(errors)}")
+
+    usdt_usd, usdt_src = fetch_usdt_usd_quote()
+    cnh_q = fetch_fx_live_quote("USDCNH")
+    usdcnh = float(cnh_q["mid"])
+
+    c2c_buy = float(c2c_data["c2c_buy"])
+    c2c_sell = float(c2c_data["c2c_sell"])
+    c2c_mid = round((c2c_buy + c2c_sell) / 2.0, 4)
+    theoretical = round(usdcnh * usdt_usd, 4)
+    premium_pct = round(((c2c_mid / usdcnh) - 1.0) * 100.0, 2) if usdcnh > 0 else 0.0
+    depeg_pct = round((usdt_usd - 1.0) * 100.0, 3)
+
+    out = {
+        "c2c_buy": round(c2c_buy, 4),
+        "c2c_sell": round(c2c_sell, 4),
+        "c2c_mid": c2c_mid,
+        "usdcnh": round(usdcnh, 4),
+        "usdt_usd": round(usdt_usd, 5),
+        "theoretical": theoretical,
+        "premium_pct": premium_pct,
+        "depeg_pct": depeg_pct,
+        "c2c_source": c2c_data["c2c_source"],
+        "usdt_source": usdt_src,
+        "fx_source": cnh_q["source"],
+        "fx_ts": cnh_q.get("ts"),
+        "valid_buy_count": c2c_data.get("valid_buy_count", 0),
+        "valid_sell_count": c2c_data.get("valid_sell_count", 0),
+        "updated_at": datetime.now().strftime("%H:%M:%S"),
+    }
+    with _CACHE_LOCK:
+        _C2C_CACHE = (now, out)
+    return out
+
+
+def fetch_usdt_usd_ohlcv(interval: str = "1d", range_str: str | None = "auto") -> dict[str, Any]:
+    """拉取 USDT-USD 历史 K 线（优先 OKX 300 根，长周期或失败时兜底 Yahoo）。"""
+    resolved_range = resolve_range(interval, range_str)
+    need_long_daily = interval == "1d" and resolved_range in ("2y", "5y", "10y", "max")
+
+    if not need_long_daily and interval in _OKX_BAR_MAP:
+        try:
+            limit = 300
+            raw = _http_get_json(
+                OKX_CANDLES_URL,
+                params={"instId": "USDT-USD", "bar": _OKX_BAR_MAP[interval], "limit": str(limit)},
+                timeout=8,
+                direct=False,
+            )
+            if isinstance(raw, dict) and raw.get("code") == "0" and raw.get("data"):
+                is_intraday = interval in INTRADAY_INTERVALS
+                raw_bars: list[dict[str, Any]] = []
+                for row in raw["data"]:
+                    if not isinstance(row, list) or len(row) < 5:
+                        continue
+                    ts_sec = int(row[0]) // 1000
+                    # OKX 日线以 UTC+8 00:00 开盘，用 _CN_TZ 转日期才能与新浪 USDCNH 对齐
+                    date_str = datetime.fromtimestamp(ts_sec, tz=_CN_TZ).strftime("%Y-%m-%d")
+                    raw_bars.append(
+                        {
+                            "ts": ts_sec,
+                            "date_str": date_str,
+                            "open": row[1],
+                            "high": row[2],
+                            "low": row[3],
+                            "close": row[4],
+                            "volume": row[5] if len(row) > 5 else 0.0,
+                        }
+                    )
+                bars = _sanitize_bars(raw_bars, is_intraday=is_intraday, decimals=5)
+                if bars:
+                    return {
+                        "provider": "okx",
+                        "symbol": "USDT-USD",
+                        "is_intraday": is_intraday,
+                        "bars": bars,
+                        "source": "okx(USDT-USD)",
+                    }
+        except Exception:
+            pass
+
+    fetch_iv = "1h" if interval == "4h" else interval
+    _, bars = _fetch_yahoo_single("USDT-USD", fetch_iv, resolved_range, 5)
+    if interval == "4h":
+        bars = _resample_intraday_bars(bars, 14400, decimals=5)
+    return {
+        "provider": "yahoo",
+        "symbol": "USDT-USD",
+        "is_intraday": interval in INTRADAY_INTERVALS,
+        "bars": bars,
+        "source": "yahoo(USDT-USD)",
+    }
+
+
+def fetch_usdtcnh_ohlcv(
+    interval: str = "1d",
+    range_str: str | None = "auto",
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """合成理论折算 K 线: USDTCNH = USDCNH 历史 K 线 × USDT-USD 历史 K 线。"""
+    cnh_hist = _get_fx_history("USDCNH", interval=interval, range_str=range_str, force_refresh=force_refresh)
+    usdt_hist = fetch_usdt_usd_ohlcv(interval=interval, range_str=range_str)
+
+    cnh_bars = cnh_hist["bars"]
+    usdt_bars = usdt_hist["bars"]
+    usdt_map = {b["time"]: b for b in usdt_bars}
+    usdt_times = [b["time"] for b in usdt_bars]
+
+    synth_bars: list[dict[str, Any]] = []
+    last_u = usdt_bars[0]
+    u_idx = 0
+
+    for cb in cnh_bars:
+        t = cb["time"]
+        ub = usdt_map.get(t)
+        if ub is None:
+            while u_idx + 1 < len(usdt_times) and usdt_times[u_idx + 1] <= t:
+                u_idx += 1
+            ub = usdt_bars[u_idx] if usdt_times[u_idx] <= t else last_u
+        else:
+            last_u = ub
+        o = round(float(cb["open"]) * float(ub["open"]), 4)
+        c = round(float(cb["close"]) * float(ub["close"]), 4)
+        h = round(max(float(cb["high"]) * float(ub["high"]), o, c), 4)
+        l = round(min(float(cb["low"]) * float(ub["low"]), o, c), 4)
+        synth_bars.append(
+            {
+                "time": t,
+                "open": o,
+                "high": h,
+                "low": l,
+                "close": c,
+                "volume": 0.0,
+            }
+        )
+
+    out = {
+        "provider": "fx",
+        "symbol": "USDTCNH",
+        "display_name": "USDT折算人民币 (USDTCNH)",
+        "currency": "CNH",
+        "exchange": "SYNTH",
+        "decimals": 4,
+        "pip_size": 0.0001,
+        "interval": interval,
+        "range": range_str or "auto",
+        "resolved_range": cnh_hist["resolved_range"],
+        "is_intraday": cnh_hist["is_intraday"],
+        "last_price": synth_bars[-1]["close"],
+        "prev_close": synth_bars[-2]["close"] if len(synth_bars) >= 2 else synth_bars[0]["open"],
+        "bars": synth_bars,
+        "source": f"{cnh_hist.get('source', 'sina')} × {usdt_hist.get('source', 'okx')}",
+    }
+
+    try:
+        c2c = compute_usdt_cny_premium()
+        live_quote = {
+            "symbol": "USDTCNH",
+            "bid": None,
+            "ask": None,
+            "mid": c2c["theoretical"],
+            "spread": None,
+            "spread_pips": None,
+            "pip_size": 0.0001,
+            "decimals": 4,
+            "profile": "synth",
+            "ts": int(c2c.get("fx_ts") or time.time()),
+            "source": f"折算 {c2c['usdt_usd']} | 场外 {c2c['c2c_mid']}",
+        }
+        return _merge_live_tick_into_bars(out, live_quote)
+    except Exception:
+        return out
+
+
 # ── 5. 动静分离融合管道 (provider="fx") ───────────────────────────────────────
 
 def _get_fx_history(
@@ -1738,6 +2121,8 @@ def fetch_ohlcv(
     now = time.time()
 
     if prov == "fx":
+        if sym == "USDTCNH":
+            return fetch_usdtcnh_ohlcv(interval=interval, range_str=range_str, force_refresh=force_refresh)
         return fetch_fx_composite(sym, interval=interval, range_str=range_str, force_refresh=force_refresh)
 
     if use_cache and not force_refresh and prov != "csv":
