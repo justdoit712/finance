@@ -171,6 +171,7 @@ _FX_UNIVERSE: dict[str, dict[str, Any]] = {
         "eastmoney": "133.USDCNH",
         "twelvedata": "USD/CNH",
         "swissquote": None,  # Swissquote 公开接口对 USD/CNH 易超时，默认走东财 push2
+        "prefer_history": "eastmoney",  # Yahoo CNH=X 日线仅返回单根，优先用东财 133.USDCNH
         "display_name": "美元/离岸人民币 (USDCNH)",
         "decimals": 4,
         "pip_size": 0.0001,
@@ -1012,10 +1013,17 @@ def _get_fx_history(
             if cached and (now - cached[0]) < HIST_CACHE_TTL_SECONDS:
                 return cached[1]
 
-    candidates: list[tuple[str, Any]] = [
-        ("yahoo", lambda: fetch_yahoo_ohlcv(clean_code, interval=interval, range_str=range_str)),
-        ("eastmoney", lambda: fetch_eastmoney_ohlcv(clean_code, interval=interval, range_str=range_str)),
-    ]
+    prefer_em = bool(spec and spec.get("prefer_history") == "eastmoney")
+    if prefer_em:
+        candidates: list[tuple[str, Any]] = [
+            ("eastmoney", lambda: fetch_eastmoney_ohlcv(clean_code, interval=interval, range_str=range_str)),
+            ("yahoo", lambda: fetch_yahoo_ohlcv(clean_code, interval=interval, range_str=range_str)),
+        ]
+    else:
+        candidates = [
+            ("yahoo", lambda: fetch_yahoo_ohlcv(clean_code, interval=interval, range_str=range_str)),
+            ("eastmoney", lambda: fetch_eastmoney_ohlcv(clean_code, interval=interval, range_str=range_str)),
+        ]
     if os.getenv("TWELVEDATA_API_KEY"):
         candidates.append(
             ("twelvedata", lambda: fetch_twelvedata_ohlcv(clean_code, interval=interval, range_str=range_str))
@@ -1023,12 +1031,22 @@ def _get_fx_history(
 
     errors: list[str] = []
     result: dict[str, Any] | None = None
+    best_partial: dict[str, Any] | None = None
     for name, fn in candidates:
         try:
-            result = fn()
+            cand = fn()
+            if len(cand.get("bars") or []) < 5 and resolved_range != "1d":
+                if best_partial is None or len(cand["bars"]) > len(best_partial["bars"]):
+                    best_partial = cand
+                errors.append(f"{name}: only {len(cand.get('bars') or [])} bars")
+                continue
+            result = cand
             break
         except Exception as exc:
             errors.append(f"{name}: {exc}")
+
+    if result is None:
+        result = best_partial
 
     if result is None:
         with _CACHE_LOCK:
