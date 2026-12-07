@@ -72,3 +72,6 @@ temp/
 *.tmp
 *.orig
 *.rej
+
+# Paper trading runtime data (uncomment !paper_trading/data/trades.csv if you want trades tracked)
+paper_trading/data/

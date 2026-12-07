@@ -1,0 +1,54 @@
+exchange: gate_futures
+contract: TA_USDT
+strategy_symbol: TAUSDT
+
+runtime:
+  poll_interval_sec: 15
+  kline_refresh_sec: 30
+  bar_close_buffer_ms: 4000
+  max_entry_delay_sec_1h: 600
+  max_entry_delay_sec_15m: 300
+  notify_desktop: true
+  web_host: 127.0.0.1
+  web_port: 8788
+  data_dir: data
+
+costs:
+  fee_rate: 0.0005
+  slippage: 0.0003
+  maintenance_margin_rate: 0.008
+
+pools:
+  m3_1h:
+    enabled: true
+    label: "主力池 · 1H M3 (4H锁+L1/S1)"
+    initial_capital: 1000.0
+    margin_fraction: 0.35
+    tight_sl_threshold: 0.025
+    tight_sl_leverage: 10.0
+    wide_sl_leverage: 5.0
+    use_dd_throttle: true
+    dd_throttle_trigger: -0.20
+    dd_throttle_recover: -0.10
+    max_sl_pct_skip: 0.060
+
+  t2_15m_short:
+    enabled: true
+    label: "高频子池 · 15m T2-ShortOnly"
+    initial_capital: 1000.0
+    margin_fraction: 0.15
+    tight_sl_threshold: 0.025
+    tight_sl_leverage: 10.0
+    wide_sl_leverage: 5.0
+    use_dd_throttle: true
+    dd_throttle_trigger: -0.20
+    dd_throttle_recover: -0.10
+    max_sl_pct_skip: 0.060
+    m3_flat_gate: true
+    upper_wick_body_min: 1.2
+    upper_wick_range_min: 0.40
+    sl_atr_buffer: 0.25
+    max_sl_atr: 2.2
+    trail_activate_r: 1.2
+    trail_lookback: 12
+    min_sl_pct: 0.005
