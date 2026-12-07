@@ -564,6 +564,8 @@ def _fetch_yahoo_single(
 
     is_intraday = interval in INTRADAY_INTERVALS
     bars = _sanitize_bars(raw_bars, is_intraday=is_intraday, decimals=decimals)
+    if is_intraday and bars and interval in _BUCKET_SECONDS:
+        bars = _resample_intraday_bars(bars, _BUCKET_SECONDS[interval], decimals=decimals)
     if not bars:
         raise RuntimeError(f"Yahoo Finance 在 {yahoo_sym} ({interval}/{resolved_range}) 下无有效 K 线")
     return meta, bars
@@ -968,6 +970,7 @@ def fetch_sina_fx_ohlcv(symbol: str, interval: str = "1d", range_str: str | None
         is_intraday = False
     elif interval in _SINA_SCALE_MAP:
         scale = _SINA_SCALE_MAP[interval]
+        scale_sec = int(scale) * 60
         datalen = 480 if interval == "4h" else min(_EM_RANGE_LMT.get(resolved_range, 240), 500)
         text = _http_get_text(
             SINA_MIN_KLINE_URL,
@@ -986,7 +989,9 @@ def fetch_sina_fx_ohlcv(symbol: str, interval: str = "1d", range_str: str | None
             if not dt_str:
                 continue
             try:
-                ts = int(datetime.strptime(dt_str[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=_CN_TZ).timestamp())
+                # 新浪 getMinKline 的 d 为 UTC+8 的 K 线结束时间，减去周期秒数对齐为起始 UTC 秒
+                end_ts = int(datetime.strptime(dt_str[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=_CN_TZ).timestamp())
+                ts = end_ts - scale_sec
             except ValueError:
                 continue
             raw_bars.append(
@@ -1028,8 +1033,59 @@ def fetch_sina_fx_ohlcv(symbol: str, interval: str = "1d", range_str: str | None
     }
 
 
+def _parse_sina_hq_ts(time_str: str, date_str: str) -> int:
+    """将新浪 hq.sinajs.cn 的 UTC+8 日期时间解析为 UTC 秒级时间戳。"""
+    t_tok = time_str.strip()
+    d_tok = date_str.strip()
+    if len(d_tok) >= 10 and len(t_tok) >= 8:
+        try:
+            dt = datetime.strptime(f"{d_tok[:10]} {t_tok[:8]}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=_CN_TZ)
+            return int(dt.timestamp())
+        except ValueError:
+            pass
+    return int(time.time())
+
+
+def _parse_sina_diniw_quote(parts: list[str], clean_code: str, decimals: int, pip_size: float) -> dict[str, Any]:
+    """解析新浪美元指数 DINIW (11 字段格式: time, px, px, prev, ..., date)。"""
+    if len(parts) < 11 or not _is_finite(parts[1]) or float(parts[1]) <= 0:
+        raise RuntimeError(f"新浪 DINIW 实时字段无效: {parts[:4]}")
+    return {
+        "symbol": clean_code,
+        "bid": None,
+        "ask": None,
+        "mid": round(float(parts[1]), decimals),
+        "spread": None,
+        "spread_pips": None,
+        "pip_size": pip_size,
+        "decimals": decimals,
+        "profile": "spot",
+        "ts": _parse_sina_hq_ts(parts[0], parts[10]),
+        "source": "sina(hq)",
+    }
+
+
+def _parse_sina_fx_pair_quote(parts: list[str], clean_code: str, decimals: int, pip_size: float) -> dict[str, Any]:
+    """解析新浪标准外汇对 fx_s* (18 字段格式: time, px, ask/alt, prev, ..., date)。"""
+    if len(parts) < 18 or not _is_finite(parts[1]) or float(parts[1]) <= 0:
+        raise RuntimeError(f"新浪外汇 {clean_code} 实时字段无效: {parts[:4]}")
+    return {
+        "symbol": clean_code,
+        "bid": None,
+        "ask": None,
+        "mid": round(float(parts[1]), decimals),
+        "spread": None,
+        "spread_pips": None,
+        "pip_size": pip_size,
+        "decimals": decimals,
+        "profile": "spot",
+        "ts": _parse_sina_hq_ts(parts[0], parts[17]),
+        "source": "sina(hq)",
+    }
+
+
 def fetch_sina_fx_quote(symbol: str) -> dict[str, Any]:
-    """拉取新浪 hq.sinajs.cn 实时汇率快照（免 Key、国内直连）。"""
+    """拉取新浪 hq.sinajs.cn 实时汇率快照（免 Key、国内直连、固定带 Referer 头）。"""
     sina_sym, clean_code, _, decimals, pip_size, _ = _to_sina_fx_symbol(symbol)
     cache_key = f"sina:{sina_sym}"
     now = time.time()
@@ -1049,26 +1105,62 @@ def fetch_sina_fx_quote(symbol: str) -> dict[str, Any]:
     if q1 < 0 or q2 <= q1:
         raise RuntimeError(f"新浪实时汇率返回为空 ({sina_sym})")
     parts = text[q1 + 1 : q2].split(",")
-    if len(parts) < 2 or not _is_finite(parts[1]) or float(parts[1]) <= 0:
-        raise RuntimeError(f"新浪实时汇率字段无效 ({sina_sym})")
+    if sina_sym.upper() == "DINIW":
+        out = _parse_sina_diniw_quote(parts, clean_code, decimals, pip_size)
+    else:
+        out = _parse_sina_fx_pair_quote(parts, clean_code, decimals, pip_size)
 
-    mid = round(float(parts[1]), decimals)
-    out = {
-        "symbol": clean_code,
-        "bid": None,
-        "ask": None,
-        "mid": mid,
-        "spread": None,
-        "spread_pips": None,
-        "pip_size": pip_size,
-        "decimals": decimals,
-        "profile": "spot",
-        "ts": int(time.time()),
-        "source": "sina(hq)",
-    }
     with _CACHE_LOCK:
         _TICK_CACHE[cache_key] = (now, out)
     return out
+
+
+def compute_cnh_cny_spread() -> dict[str, Any] | None:
+    """批量拉取离岸/在岸人民币实时价并计算 CNH - CNY 汇差（单位: bps）。"""
+    now = time.time()
+    cache_key = "cnh_cny_spread"
+    with _CACHE_LOCK:
+        cached = _TICK_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < TICK_CACHE_TTL_SECONDS:
+            return cached[1]
+
+    try:
+        text = _http_get_text(
+            f"{SINA_HQ_URL}fx_susdcnh,fx_susdcny",
+            headers={"Referer": "https://finance.sina.com.cn/"},
+            timeout=5,
+            direct=True,
+            encoding="gbk",
+        )
+        parsed: dict[str, dict[str, Any]] = {}
+        for line in text.strip().splitlines():
+            if "=" not in line:
+                continue
+            lhs, rhs = line.split("=", 1)
+            q1, q2 = rhs.find('"'), rhs.rfind('"')
+            if q1 < 0 or q2 <= q1:
+                continue
+            parts = rhs[q1 + 1 : q2].split(",")
+            if lhs.endswith("fx_susdcnh"):
+                parsed["USDCNH"] = _parse_sina_fx_pair_quote(parts, "USDCNH", 4, 0.0001)
+            elif lhs.endswith("fx_susdcny"):
+                parsed["USDCNY"] = _parse_sina_fx_pair_quote(parts, "USDCNY", 4, 0.0001)
+        if "USDCNH" in parsed and "USDCNY" in parsed:
+            cnh = float(parsed["USDCNH"]["mid"])
+            cny = float(parsed["USDCNY"]["mid"])
+            spread_bps = round((cnh - cny) * 10000.0, 1)
+            out = {
+                "cnh": round(cnh, 4),
+                "cny": round(cny, 4),
+                "spread_bps": spread_bps,
+                "source": "sina(hq)",
+            }
+            with _CACHE_LOCK:
+                _TICK_CACHE[cache_key] = (now, out)
+            return out
+    except Exception:
+        pass
+    return None
 
 
 # ── 3. Twelve Data 备源适配器（可选 TWELVEDATA_API_KEY，600s 缓存） ───────────
@@ -1345,6 +1437,7 @@ def compute_usd_strength_snapshot() -> dict[str, Any]:
         "regime": regime,
         "tone": tone,
         "source": live_source,
+        "cnh_cny": compute_cnh_cny_spread(),
     }
     with _CACHE_LOCK:
         _USD_STRENGTH_CACHE = (now, out)
@@ -1372,28 +1465,26 @@ def _get_fx_history(
             if cached and (now - cached[0]) < HIST_CACHE_TTL_SECONDS:
                 return cached[1]
 
-    prefer = spec.get("prefer_history") if spec else None
-    if prefer == "sina_em":
+    # 新浪日线全覆盖且响应 <1s；仅 DXY 日内分时和 1m/2m 走 Yahoo/东财优先
+    if clean_code == "DXY" and interval in INTRADAY_INTERVALS:
         candidates: list[tuple[str, Any]] = [
-            ("sina", lambda: fetch_sina_fx_ohlcv(clean_code, interval=interval, range_str=range_str)),
-            ("eastmoney", lambda: fetch_eastmoney_ohlcv(clean_code, interval=interval, range_str=range_str)),
             ("yahoo", lambda: fetch_yahoo_ohlcv(clean_code, interval=interval, range_str=range_str)),
+            ("eastmoney", lambda: fetch_eastmoney_ohlcv(clean_code, interval=interval, range_str=range_str)),
         ]
-    elif prefer == "sina_yh":
+    elif interval in ("1m", "2m"):
+        candidates = [
+            ("yahoo", lambda: fetch_yahoo_ohlcv(clean_code, interval=interval, range_str=range_str)),
+            ("eastmoney", lambda: fetch_eastmoney_ohlcv(clean_code, interval=interval, range_str=range_str)),
+        ]
+    elif spec and spec.get("prefer_history") == "sina_yh":
         candidates = [
             ("sina", lambda: fetch_sina_fx_ohlcv(clean_code, interval=interval, range_str=range_str)),
             ("yahoo", lambda: fetch_yahoo_ohlcv(clean_code, interval=interval, range_str=range_str)),
-        ]
-    elif clean_code == "DXY" and interval in ("1d", "1wk", "1mo"):
-        candidates = [
-            ("sina", lambda: fetch_sina_fx_ohlcv(clean_code, interval=interval, range_str=range_str)),
-            ("yahoo", lambda: fetch_yahoo_ohlcv(clean_code, interval=interval, range_str=range_str)),
-            ("eastmoney", lambda: fetch_eastmoney_ohlcv(clean_code, interval=interval, range_str=range_str)),
         ]
     else:
         candidates = [
-            ("yahoo", lambda: fetch_yahoo_ohlcv(clean_code, interval=interval, range_str=range_str)),
             ("sina", lambda: fetch_sina_fx_ohlcv(clean_code, interval=interval, range_str=range_str)),
+            ("yahoo", lambda: fetch_yahoo_ohlcv(clean_code, interval=interval, range_str=range_str)),
             ("eastmoney", lambda: fetch_eastmoney_ohlcv(clean_code, interval=interval, range_str=range_str)),
         ]
     if os.getenv("TWELVEDATA_API_KEY"):
@@ -1436,13 +1527,14 @@ def _merge_live_tick_into_bars(
     hist: dict[str, Any],
     quote: dict[str, Any],
 ) -> dict[str, Any]:
-    """将 L1 实时报价无破坏地合并至历史 K 线尾部（或滚出新周期 Bar）。"""
+    """将 L1 实时报价合并至历史 K 线尾部；若 tick 早于末根 K 线则仅更新价签，不回写旧时间戳。"""
     decimals = int(hist.get("decimals", 5))
     px = round(float(quote["mid"]), decimals)
     out = dict(hist)
     bars = [dict(b) for b in hist["bars"]]
     interval = hist["interval"]
     tick_ts = int(quote.get("ts") or time.time())
+    stale_tick = False
 
     if bars:
         if hist["is_intraday"]:
@@ -1461,22 +1553,30 @@ def _merge_live_tick_into_bars(
                         "volume": 0.0,
                     }
                 )
-            else:
+            elif b_ts == last_ts:
                 cur = bars[-1]
                 cur["close"] = px
                 cur["high"] = round(max(float(cur["high"]), px), decimals)
                 cur["low"] = round(min(float(cur["low"]), px), decimals)
+            else:
+                stale_tick = True
         else:
-            cur = bars[-1]
-            cur["close"] = px
-            cur["high"] = round(max(float(cur["high"]), px), decimals)
-            cur["low"] = round(min(float(cur["low"]), px), decimals)
+            tick_date = datetime.fromtimestamp(tick_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+            last_date = str(bars[-1]["time"])
+            if tick_date >= last_date:
+                cur = bars[-1]
+                cur["close"] = px
+                cur["high"] = round(max(float(cur["high"]), px), decimals)
+                cur["low"] = round(min(float(cur["low"]), px), decimals)
+            else:
+                stale_tick = True
 
     out["provider"] = "fx"
     out["bars"] = bars
     out["last_price"] = px
     out["quote"] = quote
-    out["source"] = f"{hist.get('source', 'yahoo')} + {quote.get('source', 'live')}"
+    tag = f"{quote.get('source', 'live')}(quote-only)" if stale_tick else quote.get("source", "live")
+    out["source"] = f"{hist.get('source', 'sina')} + {tag}"
     return out
 
 

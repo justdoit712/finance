@@ -477,6 +477,15 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .usd-card.strong .usd-val { color: #ff8a80; }
     .usd-card.weak .usd-val { color: #80cbc4; }
     .usd-sub { color: var(--muted); font-size: 11px; }
+    .spread-card {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: #1e222d; border: 1px solid #2e3444;
+      border-radius: 4px; padding: 3px 8px; font-size: 11px; color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+    .spread-card:hover:not(:disabled) { background: #2a2e39; }
+    .spread-card .lbl { color: var(--muted); }
+    .spread-card .val { font-weight: 600; color: var(--accent); }
     .live-badge { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--up); display: inline-block; }
     .dot.paused { background: var(--muted); }
@@ -566,6 +575,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <div class="ohlcv-legend" id="ohlcv-legend"></div>
       </div>
       <div class="status-right">
+        <button class="spread-card" id="cnh-cny-card" style="display:none" title="离岸/在岸人民币汇差，点击查看离岸人民币">
+          <span class="lbl">CNH-CNY</span>
+          <span class="val" id="cnh-cny-val">-- bps</span>
+        </button>
         <button class="usd-card" id="usd-card" style="display:none" title="点击查看美元指数 DXY 走势">
           <span class="usd-val" id="usd-val">DXY --</span>
           <span class="usd-sub" id="usd-sub">--</span>
@@ -953,41 +966,57 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         color: newC.close >= newC.open ? c.upVol : c.downVol,
       };
 
-      if (bars.length > 0 && newC.time === bars[bars.length - 1].time) {
-        bars[bars.length - 1] = newC;
-        if (vols.length > 0) vols[vols.length - 1] = newV;
-      } else if (bars.length === 0 || newC.time > bars[bars.length - 1].time) {
-        bars.push(newC);
-        vols.push(newV);
+      const canUpdateBar = bars.length === 0 || newC.time >= bars[bars.length - 1].time;
+      if (canUpdateBar) {
+        if (bars.length > 0 && newC.time === bars[bars.length - 1].time) {
+          bars[bars.length - 1] = newC;
+          if (vols.length > 0) vols[vols.length - 1] = newV;
+        } else {
+          bars.push(newC);
+          vols.push(newV);
+        }
+        candleSeries.update(newC);
+        volumeSeries.update(newV);
+
+        const tInd = tick.indicators || {};
+        const seriesPairs = [
+          ["sma20", sma20Series],
+          ["sma60", sma60Series],
+          ["bb_upper", bbUpperSeries],
+          ["bb_mid", bbMidSeries],
+          ["bb_lower", bbLowerSeries],
+        ];
+        seriesPairs.forEach(([k, ser]) => {
+          const pt = tInd[k];
+          if (!pt) return;
+          const arr = indState[k] || (indState[k] = []);
+          if (arr.length > 0 && pt.time < arr[arr.length - 1].time) return;
+          if (arr.length > 0 && arr[arr.length - 1].time === pt.time) arr[arr.length - 1] = pt;
+          else arr.push(pt);
+          ser.update(pt);
+        });
+
+        candleSeries.setMarkers(tick.markers || []);
+        state.lastPayload.markers = tick.markers || [];
+        if (!state.lastCrosshairBar) updateLegend(newC, newV);
       }
 
-      candleSeries.update(newC);
-      volumeSeries.update(newV);
-
-      const tInd = tick.indicators || {};
-      const seriesPairs = [
-        ["sma20", sma20Series],
-        ["sma60", sma60Series],
-        ["bb_upper", bbUpperSeries],
-        ["bb_mid", bbMidSeries],
-        ["bb_lower", bbLowerSeries],
-      ];
-      seriesPairs.forEach(([k, ser]) => {
-        const pt = tInd[k];
-        if (!pt) return;
-        const arr = indState[k] || (indState[k] = []);
-        if (arr.length > 0 && arr[arr.length - 1].time === pt.time) arr[arr.length - 1] = pt;
-        else if (arr.length === 0 || pt.time > arr[arr.length - 1].time) arr.push(pt);
-        ser.update(pt);
-      });
-
-      candleSeries.setMarkers(tick.markers || []);
-      state.lastPayload.markers = tick.markers || [];
       state.lastPayload.meta = meta;
-      if (!state.lastCrosshairBar) updateLegend(newC, newV);
       if (tick.usd_strength) renderUsdStrengthCard(tick.usd_strength);
 
       if (state.refreshSec > 0) setLiveStatus("", `实时轮询中 · 每 ${state.refreshSec}s · ${meta.updated_at}`);
+    }
+
+    function renderCnhCnyCard(s) {
+      const card = document.getElementById("cnh-cny-card");
+      if (!s || typeof s.spread_bps !== "number") {
+        card.style.display = "none";
+        return;
+      }
+      card.style.display = "inline-flex";
+      const sign = s.spread_bps > 0 ? "+" : "";
+      document.getElementById("cnh-cny-val").textContent = `${sign}${s.spread_bps.toFixed(1)} bps`;
+      card.title = `离岸 CNH ${s.cnh} - 在岸 CNY ${s.cny} (${sign}${s.spread_bps.toFixed(1)} bps) | 正值表示离岸人民币偏弱 | 点击切换离岸人民币`;
     }
 
     function renderUsdStrengthCard(u) {
@@ -1002,6 +1031,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       card.title =
         `美元指数 ${u.dxy} (${u.source}) | SMA20=${u.sma20} SMA60=${u.sma60} | ` +
         `近1年区间 ${u.min_1y}~${u.max_1y} (均值 ${u.mean_1y}) | 点击切换查看 DXY K线`;
+      if (u.cnh_cny) renderCnhCnyCard(u.cnh_cny);
     }
 
     async function fetchUsdStrengthCard() {
@@ -1054,6 +1084,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       }
     }
 
+    document.getElementById("cnh-cny-card").onclick = () => {
+      if (state.isStatic) return;
+      state.symbol = "USDCNH";
+      state.provider = "auto";
+      document.getElementById("custom-symbol").value = "";
+      renderToolbar();
+      fetchAndRender(false);
+    };
     document.getElementById("usd-card").onclick = () => {
       if (state.isStatic) return;
       state.symbol = "DXY";
