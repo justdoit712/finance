@@ -84,7 +84,9 @@ class PaperLedger:
             "dd_throttle_5x": False,
             "paused": False,
             "position": None,
+            "add_position": None,
             "last_processed_bar_ts": None,
+            "last_used_choch_ts": None,
             "stats": {
                 "trades": 0,
                 "wins": 0,
@@ -118,8 +120,16 @@ class PaperLedger:
         if self.state_path.exists():
             data = json.loads(self.state_path.read_text(encoding="utf-8"))
             for name, pcfg in self.config.get("pools", {}).items():
-                if pcfg.get("enabled", True) and name not in data.get("pools", {}):
+                if not pcfg.get("enabled", True):
+                    continue
+                if name not in data.get("pools", {}):
                     data.setdefault("pools", {})[name] = self._default_pool_state(pcfg)
+                else:
+                    ps = data["pools"][name]
+                    ps.setdefault("add_position", None)
+                    ps.setdefault("last_used_choch_ts", None)
+                    if pcfg.get("label"):
+                        ps["label"] = str(pcfg["label"])
             data.setdefault("diagnostics", {})
             data.setdefault("ticker", {})
             return data
@@ -172,11 +182,19 @@ class PaperLedger:
 
     def update_position_sl(self, pool_name: str, new_sl: float, trail_armed: bool) -> None:
         with self._lock:
-            pos = self.state["pools"][pool_name].get("position")
+            pool_state = self.state["pools"][pool_name]
+            pos = pool_state.get("position")
             if pos is None:
                 return
             pos["sl"] = float(new_sl)
             pos["trail_armed"] = bool(trail_armed)
+            add_pos = pool_state.get("add_position")
+            if add_pos is not None:
+                if add_pos.get("side") == "LONG":
+                    add_pos["sl"] = round(max(float(add_pos["sl"]), float(new_sl)), 6)
+                else:
+                    add_pos["sl"] = round(min(float(add_pos["sl"]), float(new_sl)), 6)
+                add_pos["trail_armed"] = True
             self._save_unlocked()
 
     def _refresh_dd_throttle(self, pool_name: str) -> None:
@@ -216,15 +234,23 @@ class PaperLedger:
         entry_bar_ts: int,
         min_sl_pct: float = 0.005,
         extra: dict[str, Any] | None = None,
+        override_margin_fraction: float | None = None,
+        override_leverage: float | None = None,
+        is_add: bool = False,
+        max_sl_pct_override: float | None = None,
     ) -> dict[str, Any] | None:
-        """Open an isolated-margin position with adverse entry slippage and H1/H4 leverage gating."""
+        """Open an isolated-margin position (or pyramid add-on) with adverse entry slippage."""
         with self._lock:
             pool_state = self.state["pools"][pool_name]
             pcfg = self.config["pools"][pool_name]
             costs = self.config["costs"]
 
-            if pool_state.get("position") is not None:
-                return None
+            if is_add:
+                if pool_state.get("position") is None or pool_state.get("add_position") is not None:
+                    return None
+            else:
+                if pool_state.get("position") is not None or pool_state.get("add_position") is not None:
+                    return None
             if pool_state.get("paused", False):
                 return None
             equity = float(pool_state["equity"])
@@ -244,12 +270,16 @@ class PaperLedger:
             init_r = max(min_sl_pct * entry_px, raw_dist)
             sl_px = (entry_px - init_r) if side_u == "LONG" else (entry_px + init_r)
             init_sl_pct = init_r / entry_px
-            max_sl_skip = pcfg.get("max_sl_pct_skip")
+            max_sl_skip = max_sl_pct_override if max_sl_pct_override is not None else pcfg.get("max_sl_pct_skip")
             if max_sl_skip is not None and init_sl_pct > float(max_sl_skip):
                 return None
 
-            lev = self.select_leverage(pool_name, init_sl_pct)
-            margin_frac = float(pcfg["margin_fraction"])
+            if override_leverage is not None:
+                sl_10x_max = float(pcfg.get("sl_10x_max_pct", 0.045))
+                lev = 5.0 if (not is_add and init_sl_pct > sl_10x_max) else float(override_leverage)
+            else:
+                lev = self.select_leverage(pool_name, init_sl_pct)
+            margin_frac = float(override_margin_fraction) if override_margin_fraction is not None else float(pcfg["margin_fraction"])
             margin_u = equity * margin_frac
             notional_u = margin_u * lev
             liq_dist = max(0.01, (1.0 / lev) - mmr)
@@ -272,12 +302,22 @@ class PaperLedger:
                 "entry_ts_ms": int(now_ms),
                 "entry_time_bj": fmt_bj(int(now_ms)),
                 "entry_bar_ts": int(entry_bar_ts),
-                "trail_armed": False,
+                "trail_armed": bool(is_add),
+                "pyramided": False,
+                "is_add": bool(is_add),
                 "extra": extra or {},
             }
-            pool_state["position"] = pos
+            if is_add:
+                pool_state["add_position"] = pos
+                pool_state["position"]["pyramided"] = True
+                ev_name = "OPEN_ADD"
+            else:
+                pool_state["position"] = pos
+                if extra and extra.get("choch_bar_ts") is not None:
+                    pool_state["last_used_choch_ts"] = int(extra["choch_bar_ts"])
+                ev_name = "OPEN"
             self._save_unlocked()
-            self._append_equity_unlocked(pool_name, "OPEN", raw_price, now_ms)
+            self._append_equity_unlocked(pool_name, ev_name, raw_price, now_ms)
             return copy.deepcopy(pos)
 
     def unrealized_pnl(self, pos: dict[str, Any], mark_price: float) -> tuple[float, float]:
@@ -298,6 +338,21 @@ class PaperLedger:
         roe_pct = (net_u / margin_u * 100.0) if margin_u > 0 else 0.0
         return net_u, roe_pct
 
+    def pool_unrealized_pnl(self, pool_state: dict[str, Any], mark_price: float) -> tuple[float, float]:
+        """Sum unrealized PnL and combined ROE% across main position and optional pyramid leg."""
+        if mark_price <= 0:
+            return 0.0, 0.0
+        total_u = 0.0
+        total_margin = 0.0
+        for key in ("position", "add_position"):
+            leg = pool_state.get(key)
+            if leg:
+                u, _ = self.unrealized_pnl(leg, mark_price)
+                total_u += u
+                total_margin += float(leg.get("margin_u", 0.0))
+        roe_pct = (total_u / total_margin * 100.0) if total_margin > 0 else 0.0
+        return total_u, roe_pct
+
     def close_position(
         self,
         pool_name: str,
@@ -306,11 +361,13 @@ class PaperLedger:
         now_ms: int,
         liquidated: bool = False,
         bars_held: int = 0,
+        is_add: bool = False,
     ) -> dict[str, Any] | None:
-        """Close active position, settle isolated margin PnL/fees, append trades.csv & equity.csv."""
+        """Close active position (or add-on leg), settle isolated margin PnL/fees, persist CSVs."""
         with self._lock:
             pool_state = self.state["pools"][pool_name]
-            pos = pool_state.get("position")
+            pos_key = "add_position" if is_add else "position"
+            pos = pool_state.get(pos_key)
             if pos is None:
                 return None
 
@@ -377,12 +434,13 @@ class PaperLedger:
                 "equity_after": round(new_eq, 4),
             }
 
-            pool_state["position"] = None
+            pool_state[pos_key] = None
             self._save_unlocked()
 
             with self.trades_path.open("a", newline="", encoding="utf-8") as f:
                 csv.writer(f).writerow([trade_rec[k] for k in TRADES_HEADER])
-            self._append_equity_unlocked(pool_name, f"CLOSE:{reason}", exit_px, now_ms)
+            ev_prefix = "CLOSE_ADD" if is_add else "CLOSE"
+            self._append_equity_unlocked(pool_name, f"{ev_prefix}:{reason}", exit_px, now_ms)
             return trade_rec
 
     def record_equity_point(self, pool_name: str, event: str, mark_price: float, ts_ms: int) -> None:
@@ -393,10 +451,12 @@ class PaperLedger:
         ps = self.state["pools"][pool_name]
         eq = float(ps["equity"])
         pos = ps.get("position")
-        unrl, _ = self.unrealized_pnl(pos, mark_price) if pos else (0.0, 0.0)
+        add_pos = ps.get("add_position")
+        unrl, _ = self.pool_unrealized_pnl(ps, mark_price)
         total_val = eq + unrl
         pk = max(1e-9, float(ps["peak_equity"]))
         dd_pct = (total_val / pk - 1.0) * 100.0
+        side_str = (pos["side"] + ("+ADD" if add_pos else "")) if pos else ("ADD" if add_pos else "FLAT")
         row = [
             int(ts_ms),
             fmt_bj(int(ts_ms)),
@@ -407,7 +467,7 @@ class PaperLedger:
             round(total_val, 4),
             round(dd_pct, 3),
             bool(ps.get("dd_throttle_5x", False)),
-            pos["side"] if pos else "FLAT",
+            side_str,
         ]
         with self.equity_path.open("a", newline="", encoding="utf-8") as f:
             csv.writer(f).writerow(row)

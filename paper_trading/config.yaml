@@ -19,36 +19,52 @@ costs:
   maintenance_margin_rate: 0.008
 
 pools:
-  m3_1h:
+  p3a_cons:
     enabled: true
-    label: "主力池 · 1H M3 (4H锁+L1/S1)"
-    initial_capital: 1000.0
-    margin_fraction: 0.35
-    tight_sl_threshold: 0.025
-    tight_sl_leverage: 10.0
-    wide_sl_leverage: 5.0
-    use_dd_throttle: true
-    dd_throttle_trigger: -0.20
-    dd_throttle_recover: -0.10
+    strategy_type: "p3_dynamic"
+    label: "稳健档 · P3A (600U | 40/25/15/15%+滚仓)"
+    initial_capital: 600.0
+    margin_fraction: 0.25
+    margin_l1: 0.40
+    margin_t2_hi: 0.25
+    margin_t2_lo: 0.15
+    margin_s1: 0.15
+    er48_hi_threshold: 0.12
+    atr_climax_max: 0.035
+    atr_steady_min: 0.011
+    atr_steady_max: 0.022
+    er48_steady_min: 0.08
+    atr_bear_min: 0.016
+    sl_10x_max_pct: 0.045
     max_sl_pct_skip: 0.060
+    use_dd_throttle: false
+    pyramid_add_frac: 0.50
+    pyramid_max_add_margin: 0.25
+    pyramid_max_total_margin: 0.70
+    pyramid_trigger_r: 1.5
+    pyramid_min_sl_lock: 1.003
 
-  t2_15m_short:
+  p3b_agg:
     enabled: true
-    label: "高频子池 · 15m T2-ShortOnly"
-    initial_capital: 1000.0
-    margin_fraction: 0.15
-    tight_sl_threshold: 0.025
-    tight_sl_leverage: 10.0
-    wide_sl_leverage: 5.0
-    use_dd_throttle: true
-    dd_throttle_trigger: -0.20
-    dd_throttle_recover: -0.10
+    strategy_type: "p3_dynamic"
+    label: "进攻档 · P3B (400U | 50/35/20/15%+滚仓)"
+    initial_capital: 400.0
+    margin_fraction: 0.35
+    margin_l1: 0.50
+    margin_t2_hi: 0.35
+    margin_t2_lo: 0.20
+    margin_s1: 0.15
+    er48_hi_threshold: 0.12
+    atr_climax_max: 0.035
+    atr_steady_min: 0.011
+    atr_steady_max: 0.022
+    er48_steady_min: 0.08
+    atr_bear_min: 0.016
+    sl_10x_max_pct: 0.045
     max_sl_pct_skip: 0.060
-    m3_flat_gate: true
-    upper_wick_body_min: 1.2
-    upper_wick_range_min: 0.40
-    sl_atr_buffer: 0.25
-    max_sl_atr: 2.2
-    trail_activate_r: 1.2
-    trail_lookback: 12
-    min_sl_pct: 0.005
+    use_dd_throttle: false
+    pyramid_add_frac: 0.50
+    pyramid_max_add_margin: 0.25
+    pyramid_max_total_margin: 0.70
+    pyramid_trigger_r: 1.5
+    pyramid_min_sl_lock: 1.003

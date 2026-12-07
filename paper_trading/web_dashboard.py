@@ -81,6 +81,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <strong style="font-size:16px;">TA_USDT 本地模拟盘控制台</strong>
         <span id="livePriceBadge" class="badge mono">--</span>
         <span id="regBadge" class="badge mono">4H锁=--</span>
+        <span id="sentBadge" class="badge mono">情绪=--</span>
         <span id="updateTime" class="mono" style="color:var(--muted);font-size:12px;">更新中...</span>
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
@@ -93,7 +94,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     <div id="poolsGrid" class="grid-2"></div>
 
     <div class="card">
-      <div class="card-title">分池净值曲线 (USDT)</div>
+      <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <span>分池净值曲线 (USDT)</span>
+        <span id="equityLegend" class="mono" style="font-size:11px;display:flex;gap:12px;flex-wrap:wrap;"></span>
+      </div>
       <div id="equitySvgWrap" style="width:100%;height:180px;"></div>
     </div>
 
@@ -159,7 +163,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
       const w = 1000, h = 170, pl = 52, pr = 16, pt = 14, pb = 22;
       const pw = w - pl - pr, ph = h - pt - pb;
-      const colors = { m3_1h: "#38bdf8", t2_15m_short: "#f59e0b" };
+      const colors = { p3a_cons: "#22c55e", p3b_agg: "#a855f7", m3_1h: "#38bdf8", t2_15m_short: "#f59e0b" };
       let paths = "";
       keys.forEach((k, idx) => {
         const arr = pools[k];
@@ -201,12 +205,40 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       regEl.textContent = `4H象限锁 = ${reg === 1 ? "+1 多" : reg === -1 ? "-1 空" : reg === 0 ? "0 禁开" : "--"}`;
       regEl.className = `badge mono ${reg === 1 ? "up" : reg === -1 ? "dn" : "warn"}`;
 
+      const sent = d.sent_state;
+      const sentEl = document.getElementById("sentBadge");
+      const atrPct = d.atr_med24_pct != null ? Number(d.atr_med24_pct).toFixed(2) + "%" : "--";
+      const erVal = d.er48 != null ? Number(d.er48).toFixed(3) : "--";
+      const sentMap = {
+        "9": { label: "极端高波休眠", cls: "warn" },
+        "1": { label: "稳牛加速(+1)", cls: "up" },
+        "2": { label: "狂野多头(+2)", cls: "up" },
+        "-1": { label: "活跃空头(-1)", cls: "dn" },
+        "0": { label: "枯水休眠(0)", cls: "warn" },
+      };
+      const sm = sent != null ? sentMap[String(sent)] : null;
+      sentEl.textContent = sm ? `情绪=${sm.label} · ATR24=${atrPct} · ER=${erVal}` : `情绪=--`;
+      sentEl.className = `badge mono ${sm ? sm.cls : ""}`;
+
       document.getElementById("updateTime").textContent = `最近刷新 ${data.state.updated_at_bj || "--"}`;
 
       const choch = d.choch_1h;
       const chochText = choch
         ? `${fPrice(choch.neck)} (${fPrice(choch.zone_lo)}~${fPrice(choch.zone_hi)} · 剩${choch.bars_left}H)`
         : "暂无有效CHoCH";
+
+      const atr1hPct = d.atr1h_pct != null ? Number(d.atr1h_pct).toFixed(2) + "%" : "--";
+      const kpi4 = d.m15_ema20 != null
+        ? `<div class="card">
+             <div class="card-title">15m T2 监控</div>
+             <div class="mono" style="font-size:13px;">EMA20: <b class="warn">${fPrice(d.m15_ema20)}</b></div>
+             <div class="mono" style="font-size:11px;color:var(--muted);">EMA55:${fPrice(d.m15_ema55)} · RSI14:${d.m15_rsi14 ?? "--"}</div>
+           </div>`
+        : `<div class="card">
+             <div class="card-title">5态情绪与效率 (1H)</div>
+             <div class="mono" style="font-size:13px;">ATR24中位: <b class="warn">${atrPct}</b></div>
+             <div class="mono" style="font-size:11px;color:var(--muted);">ER48效率:${erVal} · 当前1H ATR:${atr1hPct}</div>
+           </div>`;
 
       document.getElementById("kpiGrid").innerHTML = `
         <div class="card">
@@ -224,16 +256,25 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <div class="mono" style="font-size:13px;">4H EMA55: <b class="cyan">${fPrice(d.htf_ema55)}</b></div>
           <div class="mono" style="font-size:11px;color:var(--muted);">1H E20:${fPrice(d.h1_ema20)} / E55:${fPrice(d.h1_ema55)}</div>
         </div>
-        <div class="card">
-          <div class="card-title">15m T2 监控</div>
-          <div class="mono" style="font-size:13px;">EMA20: <b class="warn">${fPrice(d.m15_ema20)}</b></div>
-          <div class="mono" style="font-size:11px;color:var(--muted);">EMA55:${fPrice(d.m15_ema55)} · RSI14:${d.m15_rsi14 ?? "--"}</div>
-        </div>`;
+        ${kpi4}`;
+
+      const legColors = { p3a_cons: "#22c55e", p3b_agg: "#a855f7", m3_1h: "#38bdf8", t2_15m_short: "#f59e0b" };
+      const legNames = { p3a_cons: "P3A稳健", p3b_agg: "P3B进攻", m3_1h: "M3原版", t2_15m_short: "T2_15m空" };
+      document.getElementById("equityLegend").innerHTML = Object.keys(data.pools || {}).map((k, idx) => {
+        const col = legColors[k] || (idx === 0 ? "#22c55e" : "#a855f7");
+        const nm = legNames[k] || k;
+        return `<span><i style="display:inline-block;width:10px;height:3px;background:${col};vertical-align:middle;margin-right:4px;"></i>${nm}</span>`;
+      }).join("");
 
       const poolsHtml = Object.entries(data.pools || {}).map(([name, p]) => {
         const pos = p.position;
+        const addPos = p.add_position;
         const st = p.stats || {};
         const wr = st.trades > 0 ? ((st.wins / st.trades) * 100).toFixed(1) + "%" : "--";
+        const addHtml = addPos ? `
+            <div class="mono" style="font-size:11px;color:#38bdf8;margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);">
+              + 保本滚仓半仓 (${addPos.signal_type} · ${addPos.leverage}X) | 开仓:${fPrice(addPos.entry_price)} | 共享止损:${fPrice(addPos.sl)} | 保证金:${fMoney(addPos.margin_u)} U | 名义:${fMoney(addPos.notional_u)} U
+            </div>` : "";
         const posHtml = pos ? `
           <div style="margin-top:10px;padding:10px;border-radius:8px;background:var(--card-2);border:1px solid var(--border);">
             <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -243,18 +284,21 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <div class="mono" style="font-size:11px;color:var(--muted);margin-top:6px;">
               开仓:${fPrice(pos.entry_price)} | 现止损:${fPrice(pos.sl)} ${pos.trail_armed ? '<span class="cyan">[12H移动止盈已激活]</span>' : ''} | 强平:${fPrice(pos.liq_price)}<br/>
               保证金:${fMoney(pos.margin_u)} U | 名义:${fMoney(pos.notional_u)} U | 开仓于:${pos.entry_time_bj}
-            </div>
+            </div>${addHtml}
             <div style="margin-top:8px;">
               <button class="btn btn-danger" onclick="sendControl('close_position','${name}')">市价手动平仓</button>
             </div>
-          </div>` : `<div class="mono" style="margin-top:10px;padding:10px;border-radius:8px;background:var(--card-2);color:var(--muted);">当前空仓 · ${d[name + "_status"] || "等待信号"}</div>`;
+          </div>` : `<div class="mono" style="font-size:12px;margin-top:10px;padding:10px;border-radius:8px;background:var(--card-2);color:var(--muted);">当前空仓 · ${d[name + "_status"] || "等待信号"}</div>`;
+        const poolBadge = name.startsWith("p3")
+          ? '<span class="badge mono">动态仓+10X/5X+滚仓</span>'
+          : `<span class="badge mono">${p.dd_throttle_5x ? "H4降档5X" : "正常5X/10X"}</span>`;
 
         return `
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
               <div>
                 <strong>${p.label || name}</strong>
-                <span class="badge mono">${p.dd_throttle_5x ? "H4降档5X" : "正常5X/10X"}</span>
+                ${poolBadge}
                 ${p.paused ? '<span class="badge warn">已暂停</span>' : ""}
               </div>
               <button class="btn" onclick="sendControl('toggle_pause','${name}')">${p.paused ? "恢复开仓" : "暂停开仓"}</button>
