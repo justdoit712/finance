@@ -1,22 +1,11 @@
 """
-providers.py — 多市场 K 线数据统一适配器 (Yahoo / 东方财富 / Binance / OKX / Alpaca / CSV)。
+providers.py — 04-forex 外汇与美元指数多源 K 线适配器。
 
-提供统一的 ``fetch_ohlcv(...)`` 接口，将各数据源的响应标准化为:
-{
-    "provider": str,
-    "symbol": str,
-    "display_name": str,
-    "currency": str,
-    "exchange": str,
-    "interval": str,
-    "range": str,
-    "resolved_range": str,
-    "is_intraday": bool,
-    "last_price": float,
-    "prev_close": float,
-    "bars": [{"time": int|str, "open": float, "high": float, "low": float, "close": float, "volume": float}, ...],
-    "source": str,
-}
+四层架构（Phase 1 落盘）：
+  - L1 实时报价 (/api/tick): Swissquote 瑞讯银行 BBO (真实 Bid/Ask/Spread) + 东方财富 push2 兜底 (DXY / USDCNH)
+  - L2 历史 K 线主源: Yahoo Finance (覆盖 G7 + DXY + USDCNH，支持 1h 自动重采样 4h，10 分钟长缓存)
+  - L2 历史 K 线兜底/备源: 东方财富 push2his (国内直连免代理) + Twelve Data (可选 TWELVEDATA_API_KEY，600s 缓存)
+  - 离线 CSV: 支持本地任意 OHLCV CSV 读取
 
 仅依赖 Python 标准库与可选 requests（无 requests 时自动回退 urllib.request）。
 """
@@ -45,7 +34,7 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
 
-VALID_PROVIDERS = {"yahoo", "eastmoney", "binance", "okx", "alpaca", "csv"}
+VALID_PROVIDERS = {"fx", "yahoo", "eastmoney", "twelvedata", "csv"}
 VALID_INTERVALS = {"1m", "2m", "5m", "15m", "30m", "1h", "4h", "1d", "1wk", "1mo"}
 INTRADAY_INTERVALS = {"1m", "2m", "5m", "15m", "30m", "1h", "4h"}
 VALID_RANGES = {"auto", "1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"}
@@ -67,38 +56,222 @@ YAHOO_HOSTS = [
     "https://query1.finance.yahoo.com",
     "https://query2.finance.yahoo.com",
 ]
-BINANCE_HOSTS = [
-    "https://data-api.binance.vision",
-    "https://api.binance.com",
+SWISSQUOTE_BBO_URL = "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument"
+EASTMONEY_KLINE_URLS = [
+    "http://push2his.eastmoney.com/api/qt/stock/kline/get",
+    "https://push2his.eastmoney.com/api/qt/stock/kline/get",
 ]
-EASTMONEY_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
-OKX_URL = "https://www.okx.com/api/v5/market/candles"
+EASTMONEY_QUOTE_URLS = [
+    "http://push2.eastmoney.com/api/qt/stock/get",
+    "https://push2.eastmoney.com/api/qt/stock/get",
+]
+TWELVEDATA_URL = "https://api.twelvedata.com/time_series"
 
 _CN_TZ = timezone(timedelta(hours=8))
 
-# ── TTL 缓存（避免轮询触发限流） ───────────────────────────────────────────────
+# ── 核心标的池映射表 ──────────────────────────────────────────────────────────
+
+_FX_UNIVERSE: dict[str, dict[str, Any]] = {
+    "DXY": {
+        "base": "DXY",
+        "quote": "USD",
+        "yahoo": "DX-Y.NYB",
+        "yahoo_alt": None,
+        "eastmoney": "100.UDI",
+        "twelvedata": "DXY",
+        "swissquote": None,  # Swissquote 无 DXY，走东财 push2 / Yahoo
+        "display_name": "美元指数 (DXY)",
+        "decimals": 3,
+        "pip_size": 0.01,
+        "currency": "USD",
+    },
+    "EURUSD": {
+        "base": "EUR",
+        "quote": "USD",
+        "yahoo": "EURUSD=X",
+        "yahoo_alt": None,
+        "eastmoney": "119.EURUSD",
+        "twelvedata": "EUR/USD",
+        "swissquote": ("EUR", "USD"),
+        "display_name": "欧元/美元 (EURUSD)",
+        "decimals": 5,
+        "pip_size": 0.0001,
+        "currency": "USD",
+    },
+    "USDJPY": {
+        "base": "USD",
+        "quote": "JPY",
+        "yahoo": "USDJPY=X",
+        "yahoo_alt": None,
+        "eastmoney": "119.USDJPY",
+        "twelvedata": "USD/JPY",
+        "swissquote": ("USD", "JPY"),
+        "display_name": "美元/日元 (USDJPY)",
+        "decimals": 3,
+        "pip_size": 0.01,
+        "currency": "JPY",
+    },
+    "GBPUSD": {
+        "base": "GBP",
+        "quote": "USD",
+        "yahoo": "GBPUSD=X",
+        "yahoo_alt": None,
+        "eastmoney": "119.GBPUSD",
+        "twelvedata": "GBP/USD",
+        "swissquote": ("GBP", "USD"),
+        "display_name": "英镑/美元 (GBPUSD)",
+        "decimals": 5,
+        "pip_size": 0.0001,
+        "currency": "USD",
+    },
+    "AUDUSD": {
+        "base": "AUD",
+        "quote": "USD",
+        "yahoo": "AUDUSD=X",
+        "yahoo_alt": None,
+        "eastmoney": "119.AUDUSD",
+        "twelvedata": "AUD/USD",
+        "swissquote": ("AUD", "USD"),
+        "display_name": "澳元/美元 (AUDUSD)",
+        "decimals": 5,
+        "pip_size": 0.0001,
+        "currency": "USD",
+    },
+    "USDCAD": {
+        "base": "USD",
+        "quote": "CAD",
+        "yahoo": "USDCAD=X",
+        "yahoo_alt": None,
+        "eastmoney": "119.USDCAD",
+        "twelvedata": "USD/CAD",
+        "swissquote": ("USD", "CAD"),
+        "display_name": "美元/加元 (USDCAD)",
+        "decimals": 5,
+        "pip_size": 0.0001,
+        "currency": "CAD",
+    },
+    "USDCHF": {
+        "base": "USD",
+        "quote": "CHF",
+        "yahoo": "USDCHF=X",
+        "yahoo_alt": None,
+        "eastmoney": "119.USDCHF",
+        "twelvedata": "USD/CHF",
+        "swissquote": ("USD", "CHF"),
+        "display_name": "美元/瑞郎 (USDCHF)",
+        "decimals": 5,
+        "pip_size": 0.0001,
+        "currency": "CHF",
+    },
+    "USDCNH": {
+        "base": "USD",
+        "quote": "CNH",
+        "yahoo": "CNH=X",
+        "yahoo_alt": "USDCNH=X",
+        "eastmoney": "133.USDCNH",
+        "twelvedata": "USD/CNH",
+        "swissquote": None,  # Swissquote 公开接口对 USD/CNH 易超时，默认走东财 push2
+        "display_name": "美元/离岸人民币 (USDCNH)",
+        "decimals": 4,
+        "pip_size": 0.0001,
+        "currency": "CNH",
+    },
+    "AUDJPY": {
+        "base": "AUD",
+        "quote": "JPY",
+        "yahoo": "AUDJPY=X",
+        "yahoo_alt": None,
+        "eastmoney": "119.AUDJPY",
+        "twelvedata": "AUD/JPY",
+        "swissquote": ("AUD", "JPY"),
+        "display_name": "澳元/日元 (AUDJPY)",
+        "decimals": 3,
+        "pip_size": 0.01,
+        "currency": "JPY",
+    },
+}
+
+_FX_ALIASES: dict[str, str] = {
+    "DXY": "DXY",
+    "DX-Y.NYB": "DXY",
+    "UDI": "DXY",
+    "100.UDI": "DXY",
+    "DOLLARIDXUSD": "DXY",
+    "CNH=X": "USDCNH",
+    "USDCNH=X": "USDCNH",
+    "133.USDCNH": "USDCNH",
+    "USD/CNH": "USDCNH",
+}
+
+_BUCKET_SECONDS = {
+    "1m": 60,
+    "2m": 120,
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "1h": 3600,
+    "4h": 14400,
+}
+
+# ── 动静分离缓存（10 分钟历史底图 + 5 秒实时 Tick + 东财冷却） ─────────────────
 
 _CACHE_LOCK = threading.Lock()
 _CACHE: dict[tuple[str, str, str, str, str], tuple[float, dict[str, Any]]] = {}
+_HIST_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+_TICK_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_TD_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+
 CACHE_TTL_SECONDS = 3.0
+HIST_CACHE_TTL_SECONDS = 600.0
+TICK_CACHE_TTL_SECONDS = 5.0
+TD_CACHE_TTL_SECONDS = 600.0
+
+_EM_COOLDOWN_UNTIL = 0.0
+_EM_COOLDOWN_SECONDS = 120.0
+_EM_QUOTE_COOLDOWN_UNTIL = 0.0
+_EM_QUOTE_COOLDOWN_SECONDS = 60.0
+_HOST_TRUST_ENV_PREF: dict[str, bool] = {}
 
 
 def _http_get_json(
     url: str,
     params: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
-    timeout: int = 12,
+    timeout: int = 8,
+    direct: bool = False,
 ) -> dict[str, Any] | list[Any]:
-    hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json", "Connection": "close"}
     if headers:
         hdrs.update(headers)
     if requests is not None:
-        resp = requests.get(url, params=params, headers=hdrs, timeout=timeout)
-        resp.raise_for_status()
-        return resp.json()
+        host = urllib.parse.urlparse(url).netloc
+        if direct:
+            attempts = [False]
+        else:
+            pref = _HOST_TRUST_ENV_PREF.get(host)
+            attempts = [pref, not pref] if pref is not None else [True, False]
+        last_exc: Exception | None = None
+        for trust_env in attempts:
+            try:
+                with requests.Session() as sess:
+                    sess.trust_env = trust_env
+                    resp = sess.get(url, params=params, headers=hdrs, timeout=timeout)
+                    resp.raise_for_status()
+                    if not direct:
+                        _HOST_TRUST_ENV_PREF[host] = trust_env
+                    return resp.json()
+            except (requests.exceptions.ProxyError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+                last_exc = exc
+                continue
+        if last_exc is not None:
+            raise last_exc
     qs = urllib.parse.urlencode(params or {})
     full_url = f"{url}?{qs}" if qs else url
     req = urllib.request.Request(full_url, headers=hdrs)
+    if direct:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -118,7 +291,7 @@ def _is_finite(v: Any) -> bool:
         return False
 
 
-def _sanitize_bars(raw_bars: list[dict[str, Any]], is_intraday: bool) -> list[dict[str, Any]]:
+def _sanitize_bars(raw_bars: list[dict[str, Any]], is_intraday: bool, decimals: int = 5) -> list[dict[str, Any]]:
     """过滤缺失值、修正高低价包络、按时间严格升序排列并去重。"""
     dedup: dict[str | int, dict[str, Any]] = {}
     for row in raw_bars:
@@ -144,10 +317,10 @@ def _sanitize_bars(raw_bars: list[dict[str, Any]], is_intraday: bool) -> list[di
             dedup[time_key] = {
                 "_ts": ts_int,
                 "time": time_key,
-                "open": round(o_f, 6),
-                "high": round(h_f, 6),
-                "low": round(l_f, 6),
-                "close": round(c_f, 6),
+                "open": round(o_f, decimals),
+                "high": round(h_f, decimals),
+                "low": round(l_f, decimals),
+                "close": round(c_f, decimals),
                 "volume": vol,
             }
 
@@ -157,19 +330,92 @@ def _sanitize_bars(raw_bars: list[dict[str, Any]], is_intraday: bool) -> list[di
     return bars
 
 
-# ── 标的路由解析 ──────────────────────────────────────────────────────────────
+def _resample_intraday_bars(bars: list[dict[str, Any]], bucket_sec: int, decimals: int = 5) -> list[dict[str, Any]]:
+    buckets: dict[int, dict[str, Any]] = {}
+    for b in bars:
+        ts = int(b["time"])
+        b_ts = (ts // bucket_sec) * bucket_sec
+        cur = buckets.get(b_ts)
+        if cur is None:
+            buckets[b_ts] = {
+                "ts": b_ts,
+                "open": b["open"],
+                "high": b["high"],
+                "low": b["low"],
+                "close": b["close"],
+                "volume": b.get("volume", 0.0),
+            }
+        else:
+            cur["high"] = max(float(cur["high"]), float(b["high"]))
+            cur["low"] = min(float(cur["low"]), float(b["low"]))
+            cur["close"] = b["close"]
+            cur["volume"] = float(cur["volume"]) + float(b.get("volume", 0.0))
+    return _sanitize_bars(list(buckets.values()), is_intraday=True, decimals=decimals)
+
+
+# ── 外汇代码标准化与路由 ──────────────────────────────────────────────────────
+
+def _canonicalize_fx_symbol(symbol: str) -> str:
+    s = symbol.strip().upper()
+    if s in _FX_ALIASES:
+        return _FX_ALIASES[s]
+    if s in _FX_UNIVERSE:
+        return s
+    if re.fullmatch(r"\d+\.\w+", s):
+        _, code = s.split(".", 1)
+        if code in _FX_ALIASES:
+            return _FX_ALIASES[code]
+        if code in _FX_UNIVERSE:
+            return code
+    cleaned = s
+    if cleaned.endswith("=X"):
+        cleaned = cleaned[:-2]
+    cleaned = cleaned.replace("/", "").replace("-", "").replace("_", "")
+    if cleaned in _FX_ALIASES:
+        return _FX_ALIASES[cleaned]
+    if cleaned in _FX_UNIVERSE:
+        return cleaned
+    return s
+
+
+def _resolve_fx_spec(symbol: str) -> dict[str, Any] | None:
+    canon = _canonicalize_fx_symbol(symbol)
+    if canon in _FX_UNIVERSE:
+        spec = dict(_FX_UNIVERSE[canon])
+        spec["code"] = canon
+        return spec
+
+    if re.fullmatch(r"[A-Z]{6}", canon):
+        base, quote = canon[:3], canon[3:]
+        is_jpy = quote == "JPY"
+        is_cnh = quote in ("CNH", "CNY")
+        return {
+            "code": canon,
+            "base": base,
+            "quote": quote,
+            "yahoo": f"{canon}=X",
+            "yahoo_alt": None,
+            "eastmoney": f"{'133' if is_cnh else '119'}.{canon}",
+            "twelvedata": f"{base}/{quote}",
+            "swissquote": None if is_cnh else (base, quote),
+            "display_name": f"{base}/{quote}",
+            "decimals": 3 if is_jpy else (4 if is_cnh else 5),
+            "pip_size": 0.01 if is_jpy else 0.0001,
+            "currency": quote,
+        }
+    return None
+
 
 def parse_symbol(
     raw_symbol: str,
     explicit_provider: str | None = None,
-    default_provider: str = "yahoo",
+    default_provider: str = "fx",
 ) -> tuple[str, str]:
-    """解析 ``provider:SYMBOL`` 或根据代码特征自动推断数据源。"""
+    """解析 ``provider:SYMBOL`` 或根据代码特征自动推断外汇数据源。"""
     s = raw_symbol.strip()
     if not s:
         raise ValueError("标的代码不能为空")
 
-    # 1. 处理显式前缀 provider:SYMBOL（如 eastmoney:600519 / csv:D:\a.csv）
     if ":" in s:
         prefix, rest = s.split(":", 1)
         p_low = prefix.strip().lower()
@@ -185,30 +431,25 @@ def parse_symbol(
             raise ValueError(f"不支持的数据源 '{explicit_provider}'，可选: {sorted(VALID_PROVIDERS)}")
         return p_low, s if p_low == "csv" else s.upper()
 
-    # 2. 自动推断规则
-    su = s.upper()
-    if su.endswith((".SH", ".SZ", ".BJ")) or re.fullmatch(r"[0368459]\d{5}", su):
-        return "eastmoney", su
-    if re.fullmatch(r"[A-Z0-9]{2,10}(USDT|USDC|BTC|ETH)", su) and "-" not in su and "=" not in su:
-        return "binance", su
-    if re.fullmatch(r"[A-Z0-9]{2,10}-(USDT|USDC)", su):
-        return "okx", su
-    if "/" in su and len(su) <= 12:
-        return "alpaca", su
+    if Path(s).suffix.lower() == ".csv":
+        return "csv", s
 
-    return default_provider, su
+    spec = _resolve_fx_spec(s)
+    if spec is not None:
+        return default_provider, spec["code"]
+
+    return default_provider, s.upper()
 
 
-# ── 1. Yahoo Finance 适配器 ───────────────────────────────────────────────────
+# ── 1. Yahoo Finance 适配器（L2 历史 K 线主源） ───────────────────────────────
 
-def fetch_yahoo_ohlcv(symbol: str, interval: str = "1h", range_str: str | None = "auto") -> dict[str, Any]:
-    if interval == "4h":
-        raise ValueError("Yahoo Finance 接口不支持 4h 周期，请选用 1h / 1d 或切换至 Binance / OKX")
-    if interval not in VALID_INTERVALS:
-        raise ValueError(f"Yahoo Finance 不支持周期 '{interval}'")
-
-    resolved_range = resolve_range(interval, range_str)
-    encoded_sym = urllib.parse.quote(symbol, safe="")
+def _fetch_yahoo_single(
+    yahoo_sym: str,
+    interval: str,
+    resolved_range: str,
+    decimals: int,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    encoded_sym = urllib.parse.quote(yahoo_sym, safe="")
     data: dict[str, Any] | None = None
     last_err: Exception | None = None
 
@@ -218,6 +459,7 @@ def fetch_yahoo_ohlcv(symbol: str, interval: str = "1h", range_str: str | None =
             raw = _http_get_json(
                 url,
                 params={"interval": interval, "range": resolved_range, "includePrePost": "false"},
+                timeout=10,
             )
             if isinstance(raw, dict):
                 data = raw
@@ -226,16 +468,16 @@ def fetch_yahoo_ohlcv(symbol: str, interval: str = "1h", range_str: str | None =
             last_err = exc
 
     if data is None:
-        raise RuntimeError(f"请求 Yahoo Finance 失败 ({symbol}): {last_err}")
+        raise RuntimeError(f"请求 Yahoo Finance 失败 ({yahoo_sym}): {last_err}")
 
     chart = data.get("chart") or {}
     if chart.get("error"):
         err_desc = chart["error"].get("description") or str(chart["error"])
-        raise RuntimeError(f"Yahoo Finance 返回错误 ({symbol}): {err_desc}")
+        raise RuntimeError(f"Yahoo Finance 返回错误 ({yahoo_sym}): {err_desc}")
 
     results = chart.get("result") or []
     if not results:
-        raise RuntimeError(f"Yahoo Finance 未返回 {symbol} 的数据")
+        raise RuntimeError(f"Yahoo Finance 未返回 {yahoo_sym} 的数据")
 
     res = results[0]
     meta = res.get("meta") or {}
@@ -262,22 +504,70 @@ def fetch_yahoo_ohlcv(symbol: str, interval: str = "1h", range_str: str | None =
     ]
 
     is_intraday = interval in INTRADAY_INTERVALS
-    bars = _sanitize_bars(raw_bars, is_intraday=is_intraday)
+    bars = _sanitize_bars(raw_bars, is_intraday=is_intraday, decimals=decimals)
     if not bars:
-        raise RuntimeError(f"Yahoo Finance 在 {symbol} ({interval}/{resolved_range}) 下无有效 K 线")
+        raise RuntimeError(f"Yahoo Finance 在 {yahoo_sym} ({interval}/{resolved_range}) 下无有效 K 线")
+    return meta, bars
 
+
+def fetch_yahoo_ohlcv(symbol: str, interval: str = "1h", range_str: str | None = "auto") -> dict[str, Any]:
+    if interval not in VALID_INTERVALS:
+        raise ValueError(f"Yahoo Finance 不支持周期 '{interval}'")
+
+    spec = _resolve_fx_spec(symbol)
+    decimals = spec["decimals"] if spec else 5
+    candidates: list[str] = []
+    if spec:
+        candidates.append(spec["yahoo"])
+        if spec.get("yahoo_alt"):
+            candidates.append(spec["yahoo_alt"])
+    else:
+        candidates.append(symbol.strip().upper())
+
+    resolved_range = resolve_range(interval, range_str)
+    # Yahoo 不原生支持 4h，自动拉取 1h 后本地聚合为 4h
+    fetch_iv = "1h" if interval == "4h" else interval
+    fetch_range = resolved_range
+    if interval == "4h" and resolved_range in ("1d", "5d"):
+        fetch_range = "1mo"
+
+    meta: dict[str, Any] | None = None
+    bars: list[dict[str, Any]] = []
+    last_err: Exception | None = None
+
+    for y_sym in candidates:
+        try:
+            meta, bars = _fetch_yahoo_single(y_sym, fetch_iv, fetch_range, decimals=decimals)
+            break
+        except Exception as exc:
+            last_err = exc
+
+    if meta is None:
+        raise RuntimeError(f"Yahoo Finance 拉取 {symbol} 失败: {last_err}")
+
+    if interval == "4h":
+        bars = _resample_intraday_bars(bars, 14400, decimals=decimals)
+        if not bars:
+            raise RuntimeError(f"Yahoo Finance 重采样 4h 失败 ({symbol})")
+
+    is_intraday = interval in INTRADAY_INTERVALS
     reg_price = meta.get("regularMarketPrice")
-    last_price = float(reg_price) if _is_finite(reg_price) else bars[-1]["close"]
+    last_price = round(float(reg_price), decimals) if _is_finite(reg_price) else bars[-1]["close"]
     prev_raw = meta.get("chartPreviousClose") or meta.get("previousClose")
-    prev_close = float(prev_raw) if _is_finite(prev_raw) else bars[0]["open"]
+    prev_close = round(float(prev_raw), decimals) if _is_finite(prev_raw) else bars[0]["open"]
 
-    display_name = meta.get("shortName") or meta.get("longName") or meta.get("symbol", symbol)
+    clean_code = spec["code"] if spec else meta.get("symbol", symbol)
+    display_name = spec["display_name"] if spec else (meta.get("shortName") or meta.get("symbol", symbol))
+    currency = spec["currency"] if spec else meta.get("currency", "USD")
+
     return {
         "provider": "yahoo",
-        "symbol": meta.get("symbol", symbol),
+        "symbol": clean_code,
         "display_name": display_name,
-        "currency": meta.get("currency", "USD"),
-        "exchange": meta.get("exchangeName", ""),
+        "currency": currency,
+        "exchange": "FX",
+        "decimals": decimals,
+        "pip_size": spec["pip_size"] if spec else 0.0001,
         "interval": interval,
         "range": range_str or "auto",
         "resolved_range": resolved_range,
@@ -285,11 +575,11 @@ def fetch_yahoo_ohlcv(symbol: str, interval: str = "1h", range_str: str | None =
         "last_price": last_price,
         "prev_close": prev_close,
         "bars": bars,
-        "source": "yahoo",
+        "source": "yahoo(1h->4h)" if interval == "4h" else "yahoo",
     }
 
 
-# ── 2. 东方财富 Eastmoney 适配器（A股 / 港股） ─────────────────────────────────
+# ── 2. 东方财富 Eastmoney 适配器（L1/L2 国内直连兜底 + DXY / USDCNH） ────────
 
 _EM_KLT_MAP = {
     "1m": "1",
@@ -297,6 +587,7 @@ _EM_KLT_MAP = {
     "15m": "15",
     "30m": "30",
     "1h": "60",
+    "4h": "60",  # 通过 1h 重采样生成 4h
     "1d": "101",
     "1wk": "102",
     "1mo": "103",
@@ -304,89 +595,79 @@ _EM_KLT_MAP = {
 
 _EM_RANGE_LMT = {
     "1d": 240,
-    "5d": 300,
-    "1mo": 240,
-    "3mo": 300,
-    "6mo": 300,
-    "1y": 300,
-    "2y": 520,
-    "5y": 1250,
-    "10y": 2500,
-    "ytd": 260,
-    "max": 2500,
+    "5d": 320,
+    "1mo": 400,
+    "3mo": 500,
+    "6mo": 500,
+    "1y": 500,
+    "2y": 600,
+    "5y": 1300,
+    "10y": 2600,
+    "ytd": 300,
+    "max": 2600,
 }
 
 
-def _to_eastmoney_secid(symbol: str) -> tuple[str, str, str, str]:
-    """将常见 A股/港股代码转为东方财富 secid，返回 (secid, clean_code, currency, exchange)。"""
+def _to_eastmoney_fx_secid(symbol: str) -> tuple[str, str, str, int, float, str]:
+    spec = _resolve_fx_spec(symbol)
+    if spec:
+        return (
+            spec["eastmoney"],
+            spec["code"],
+            spec["currency"],
+            spec["decimals"],
+            spec["pip_size"],
+            spec["display_name"],
+        )
     s = symbol.strip().upper()
     if re.fullmatch(r"\d+\.\w+", s):
-        mkt, code = s.split(".", 1)
-        if mkt == "116":
-            return s, code, "HKD", "HKEX"
-        if mkt == "1":
-            return s, code, "CNY", "SSE"
-        if mkt == "0":
-            return s, code, "CNY", "SZSE"
-        return s, code, "USD", "EM"
-
-    if s.endswith(".HK"):
-        code = s[:-3].zfill(5)
-        return f"116.{code}", code, "HKD", "HKEX"
-
-    if s.endswith((".SH", ".SS")):
-        code = s.rsplit(".", 1)[0]
-        return f"1.{code}", code, "CNY", "SSE"
-
-    if s.endswith(".SZ"):
-        code = s[:-3]
-        return f"0.{code}", code, "CNY", "SZSE"
-
-    if s.endswith(".BJ"):
-        code = s[:-3]
-        return f"0.{code}", code, "CNY", "BSE"
-
-    if re.fullmatch(r"\d{6}", s):
-        if s.startswith(("5", "6", "9")):
-            return f"1.{s}", s, "CNY", "SSE"
-        return f"0.{s}", s, "CNY", "SZSE"
-
-    if re.fullmatch(r"\d{4,5}", s):
-        code = s.zfill(5)
-        return f"116.{code}", code, "HKD", "HKEX"
-
-    raise ValueError(f"东方财富适配器无法识别代码 '{symbol}'，请使用如 600519、600519.SH、300750.SZ 或 00700.HK")
+        _, code = s.split(".", 1)
+        return s, code, "USD", 4, 0.0001, code
+    raise ValueError(f"东方财富外汇适配器无法识别代码 '{symbol}'，请使用如 EURUSD、USDJPY、USDCNH 或 DXY")
 
 
 def fetch_eastmoney_ohlcv(
     symbol: str,
-    interval: str = "1d",
+    interval: str = "1h",
     range_str: str | None = "auto",
-    adjust: str = "qfq",
 ) -> dict[str, Any]:
+    global _EM_COOLDOWN_UNTIL
+
     if interval not in _EM_KLT_MAP:
         raise ValueError(f"东方财富接口不支持周期 '{interval}'，可选: {sorted(_EM_KLT_MAP)}")
+    if time.time() < _EM_COOLDOWN_UNTIL:
+        raise RuntimeError("东方财富接口处于冷却期")
 
-    secid, clean_code, currency, exchange = _to_eastmoney_secid(symbol)
+    secid, clean_code, currency, decimals, pip_size, display_name = _to_eastmoney_fx_secid(symbol)
     resolved_range = resolve_range(interval, range_str)
-    lmt = _EM_RANGE_LMT.get(resolved_range, 260)
-    fqt_map = {"none": "0", "qfq": "1", "hfq": "2"}
-    fqt = fqt_map.get(adjust, "1")
+    lmt = _EM_RANGE_LMT.get(resolved_range, 300)
+    if interval == "4h":
+        lmt = max(lmt, 480)
 
-    raw = _http_get_json(
-        EASTMONEY_URL,
-        params={
-            "secid": secid,
-            "fields1": "f1,f2,f3,f4,f5,f6",
-            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
-            "klt": _EM_KLT_MAP[interval],
-            "fqt": fqt,
-            "end": "20500101",
-            "lmt": str(lmt),
-        },
-    )
-    if not isinstance(raw, dict) or not raw.get("data"):
-        raise RuntimeError(f"东方财富未返回 {symbol} (secid={secid}) 的数据")
+    em_params = {
+        "secid": secid,
+        "fields1": "f1,f2,f3,f4,f5,f6",
+        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
+        "klt": _EM_KLT_MAP[interval],
+        "fqt": "0",
+        "end": "20500101",
+        "lmt": str(lmt),
+    }
+    em_headers = {"Referer": "https://quote.eastmoney.com/", "Accept": "*/*"}
+
+    raw: dict[str, Any] | list[Any] | None = None
+    last_err: Exception | None = None
+    for em_url in EASTMONEY_KLINE_URLS:
+        try:
+            raw = _http_get_json(em_url, params=em_params, headers=em_headers, timeout=8, direct=True)
+            if isinstance(raw, dict) and raw.get("data"):
+                break
+        except Exception as exc:
+            last_err = exc
+
+    if raw is None or not isinstance(raw, dict) or not raw.get("data"):
+        _EM_COOLDOWN_UNTIL = time.time() + _EM_COOLDOWN_SECONDS
+        raise RuntimeError(f"请求东方财富外汇行情失败 ({symbol}, secid={secid}): {last_err}")
 
     d = raw["data"]
     klines = d.get("klines") or []
@@ -398,7 +679,6 @@ def fetch_eastmoney_ohlcv(
         if len(parts) < 6:
             continue
         dt_str = parts[0].strip()
-        # f51=date, f52=open, f53=close, f54=high, f55=low, f56=volume
         if len(dt_str) > 10:
             dt = datetime.strptime(dt_str[:16], "%Y-%m-%d %H:%M").replace(tzinfo=_CN_TZ)
             ts = int(dt.timestamp())
@@ -420,20 +700,23 @@ def fetch_eastmoney_ohlcv(
             }
         )
 
-    bars = _sanitize_bars(raw_bars, is_intraday=is_intraday)
+    bars = _sanitize_bars(raw_bars, is_intraday=is_intraday, decimals=decimals)
+    if interval == "4h" and bars:
+        bars = _resample_intraday_bars(bars, 14400, decimals=decimals)
     if not bars:
         raise RuntimeError(f"东方财富在 {symbol} ({interval}) 下无有效 K 线")
 
     pre_k = d.get("preKPrice")
-    prev_close = float(pre_k) if _is_finite(pre_k) and float(pre_k) > 0 else bars[0]["open"]
-    name = d.get("name") or clean_code
+    prev_close = round(float(pre_k), decimals) if _is_finite(pre_k) and float(pre_k) > 0 else bars[0]["open"]
 
     return {
         "provider": "eastmoney",
-        "symbol": symbol.upper(),
-        "display_name": f"{name} ({clean_code})",
+        "symbol": clean_code,
+        "display_name": display_name,
         "currency": currency,
-        "exchange": exchange,
+        "exchange": "FX",
+        "decimals": decimals,
+        "pip_size": pip_size,
         "interval": interval,
         "range": range_str or "auto",
         "resolved_range": resolved_range,
@@ -441,238 +724,388 @@ def fetch_eastmoney_ohlcv(
         "last_price": bars[-1]["close"],
         "prev_close": prev_close,
         "bars": bars,
-        "source": f"eastmoney({adjust})",
+        "source": "eastmoney(1h->4h)" if interval == "4h" else "eastmoney(push2his)",
     }
 
 
-# ── 3. Binance 适配器（加密货币 / 黄金代币 PAXGUSDT） ─────────────────────────
+def fetch_eastmoney_snapshot(symbol: str) -> dict[str, Any]:
+    """拉取东方财富实时报价（优先 push2 快照，断开/冷却时自动降级 push2his 1 分钟线）。"""
+    global _EM_QUOTE_COOLDOWN_UNTIL
 
-_BN_INTERVAL_MAP = {
-    "1m": "1m",
-    "5m": "5m",
-    "15m": "15m",
-    "30m": "30m",
+    secid, clean_code, _, decimals, pip_size, _ = _to_eastmoney_fx_secid(symbol)
+    cache_key = f"em:{secid}"
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _TICK_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < TICK_CACHE_TTL_SECONDS:
+            return cached[1]
+
+    if now >= _EM_QUOTE_COOLDOWN_UNTIL:
+        em_params = {"secid": secid, "fields": "f43,f57,f58,f59,f60"}
+        em_headers = {"Referer": "https://quote.eastmoney.com/", "Accept": "*/*"}
+        raw: dict[str, Any] | list[Any] | None = None
+        for em_url in EASTMONEY_QUOTE_URLS:
+            try:
+                raw = _http_get_json(em_url, params=em_params, headers=em_headers, timeout=5, direct=True)
+                if isinstance(raw, dict) and isinstance(raw.get("data"), dict):
+                    break
+            except Exception:
+                raw = None
+
+        if isinstance(raw, dict) and isinstance(raw.get("data"), dict):
+            d = raw["data"]
+            f43 = d.get("f43")
+            if _is_finite(f43) and float(f43) > 0:
+                scale_pow = int(d.get("f59")) if _is_finite(d.get("f59")) else decimals
+                scale = 10 ** max(scale_pow, 0)
+                mid = round(float(f43) / scale, decimals)
+                out = {
+                    "symbol": clean_code,
+                    "bid": None,
+                    "ask": None,
+                    "mid": mid,
+                    "spread": None,
+                    "spread_pips": None,
+                    "pip_size": pip_size,
+                    "decimals": decimals,
+                    "profile": "spot",
+                    "ts": int(time.time()),
+                    "source": "eastmoney(push2)",
+                }
+                with _CACHE_LOCK:
+                    _TICK_CACHE[cache_key] = (now, out)
+                return out
+        _EM_QUOTE_COOLDOWN_UNTIL = time.time() + _EM_QUOTE_COOLDOWN_SECONDS
+
+    # push2 断连或冷却时，降级到更稳定的 push2his 1m 末根收盘价
+    kl = fetch_eastmoney_ohlcv(clean_code, interval="1m", range_str="1d")
+    last_bar = kl["bars"][-1]
+    out = {
+        "symbol": clean_code,
+        "bid": None,
+        "ask": None,
+        "mid": round(float(last_bar["close"]), decimals),
+        "spread": None,
+        "spread_pips": None,
+        "pip_size": pip_size,
+        "decimals": decimals,
+        "profile": "spot",
+        "ts": int(last_bar["time"]) if isinstance(last_bar["time"], int) else int(time.time()),
+        "source": "eastmoney(push2his-1m)",
+    }
+    with _CACHE_LOCK:
+        _TICK_CACHE[cache_key] = (now, out)
+    return out
+
+
+# ── 3. Twelve Data 备源适配器（可选 TWELVEDATA_API_KEY，600s 缓存） ───────────
+
+_TD_INTERVAL_MAP = {
+    "1m": "1min",
+    "5m": "5min",
+    "15m": "15min",
+    "30m": "30min",
     "1h": "1h",
     "4h": "4h",
-    "1d": "1d",
-    "1wk": "1w",
-    "1mo": "1M",
-}
-
-_CRYPTO_LIMIT_MAP = {
-    "1d": 288,
-    "5d": 300,
-    "1mo": 400,
-    "3mo": 500,
-    "6mo": 600,
-    "1y": 500,
-    "2y": 730,
-    "5y": 1000,
-    "max": 1000,
+    "1d": "1day",
+    "1wk": "1week",
+    "1mo": "1month",
 }
 
 
-def fetch_binance_ohlcv(symbol: str, interval: str = "1h", range_str: str | None = "auto") -> dict[str, Any]:
-    if interval not in _BN_INTERVAL_MAP:
-        raise ValueError(f"Binance 不支持周期 '{interval}'，可选: {sorted(_BN_INTERVAL_MAP)}")
+def fetch_twelvedata_ohlcv(symbol: str, interval: str = "1h", range_str: str | None = "auto") -> dict[str, Any]:
+    api_key = os.getenv("TWELVEDATA_API_KEY")
+    if not api_key:
+        raise ValueError("Twelve Data 数据源需要设置环境变量 TWELVEDATA_API_KEY")
+    if interval not in _TD_INTERVAL_MAP:
+        raise ValueError(f"Twelve Data 不支持周期 '{interval}'，可选: {sorted(_TD_INTERVAL_MAP)}")
 
-    sym = symbol.replace("-", "").replace("/", "").upper()
-    resolved_range = resolve_range(interval, range_str)
-    limit = min(_CRYPTO_LIMIT_MAP.get(resolved_range, 300), 1000)
-
-    rows: list[Any] | None = None
-    last_err: Exception | None = None
-    for host in BINANCE_HOSTS:
-        try:
-            raw = _http_get_json(
-                f"{host}/api/v3/klines",
-                params={"symbol": sym, "interval": _BN_INTERVAL_MAP[interval], "limit": limit},
-            )
-            if isinstance(raw, list):
-                rows = raw
-                break
-        except Exception as exc:
-            last_err = exc
-
-    if rows is None:
-        raise RuntimeError(f"请求 Binance 失败 ({sym}): {last_err}")
-
-    is_intraday = interval in INTRADAY_INTERVALS
-    raw_bars = [
-        {
-            "ts": int(r[0]) // 1000,
-            "open": r[1],
-            "high": r[2],
-            "low": r[3],
-            "close": r[4],
-            "volume": r[5],
-        }
-        for r in rows
-        if isinstance(r, list) and len(r) >= 6
-    ]
-    bars = _sanitize_bars(raw_bars, is_intraday=is_intraday)
-    if not bars:
-        raise RuntimeError(f"Binance 未返回 {sym} 的有效 K 线")
-
-    currency = "USDT" if sym.endswith("USDT") else ("USDC" if sym.endswith("USDC") else "USD")
-    return {
-        "provider": "binance",
-        "symbol": sym,
-        "display_name": sym,
-        "currency": currency,
-        "exchange": "BINANCE",
-        "interval": interval,
-        "range": range_str or "auto",
-        "resolved_range": resolved_range,
-        "is_intraday": is_intraday,
-        "last_price": bars[-1]["close"],
-        "prev_close": bars[0]["open"],
-        "bars": bars,
-        "source": "binance",
-    }
-
-
-# ── 4. OKX 适配器（加密货币 / 黄金代币 XAUT-USDT） ────────────────────────────
-
-_OKX_INTERVAL_MAP = {
-    "1m": "1m",
-    "5m": "5m",
-    "15m": "15m",
-    "30m": "30m",
-    "1h": "1H",
-    "4h": "4H",
-    "1d": "1D",
-    "1wk": "1W",
-    "1mo": "1M",
-}
-
-
-def fetch_okx_ohlcv(symbol: str, interval: str = "1h", range_str: str | None = "auto") -> dict[str, Any]:
-    if interval not in _OKX_INTERVAL_MAP:
-        raise ValueError(f"OKX 不支持周期 '{interval}'，可选: {sorted(_OKX_INTERVAL_MAP)}")
-
-    inst_id = symbol.replace("/", "-").upper()
-    if "-" not in inst_id and inst_id.endswith(("USDT", "USDC")):
-        quote = "USDT" if inst_id.endswith("USDT") else "USDC"
-        inst_id = f"{inst_id[:-len(quote)]}-{quote}"
+    spec = _resolve_fx_spec(symbol)
+    td_sym = spec["twelvedata"] if spec else symbol.strip().upper()
+    clean_code = spec["code"] if spec else td_sym
+    display_name = spec["display_name"] if spec else td_sym
+    decimals = spec["decimals"] if spec else 5
+    pip_size = spec["pip_size"] if spec else 0.0001
+    currency = spec["currency"] if spec else "USD"
 
     resolved_range = resolve_range(interval, range_str)
-    limit = min(_CRYPTO_LIMIT_MAP.get(resolved_range, 240), 300)
+    tkey = (clean_code, interval, resolved_range)
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _TD_CACHE.get(tkey)
+        if cached and (now - cached[0]) < TD_CACHE_TTL_SECONDS:
+            return cached[1]
 
+    outputsize = min(_EM_RANGE_LMT.get(resolved_range, 260), 500)
     raw = _http_get_json(
-        OKX_URL,
-        params={"instId": inst_id, "bar": _OKX_INTERVAL_MAP[interval], "limit": limit},
+        TWELVEDATA_URL,
+        params={
+            "symbol": td_sym,
+            "interval": _TD_INTERVAL_MAP[interval],
+            "outputsize": str(outputsize),
+            "timezone": "UTC",
+            "apikey": api_key,
+        },
+        timeout=12,
     )
-    if not isinstance(raw, dict) or raw.get("code") != "0":
-        msg = raw.get("msg") if isinstance(raw, dict) else str(raw)
-        raise RuntimeError(f"OKX 返回错误 ({inst_id}): {msg}")
-
-    rows = raw.get("data") or []
-    is_intraday = interval in INTRADAY_INTERVALS
-    raw_bars = [
-        {
-            "ts": int(r[0]) // 1000,
-            "open": r[1],
-            "high": r[2],
-            "low": r[3],
-            "close": r[4],
-            "volume": r[5],
-        }
-        for r in rows
-        if isinstance(r, list) and len(r) >= 6
-    ]
-    bars = _sanitize_bars(raw_bars, is_intraday=is_intraday)
-    if not bars:
-        raise RuntimeError(f"OKX 未返回 {inst_id} 的有效 K 线")
-
-    currency = inst_id.split("-")[-1] if "-" in inst_id else "USDT"
-    return {
-        "provider": "okx",
-        "symbol": inst_id,
-        "display_name": inst_id,
-        "currency": currency,
-        "exchange": "OKX",
-        "interval": interval,
-        "range": range_str or "auto",
-        "resolved_range": resolved_range,
-        "is_intraday": is_intraday,
-        "last_price": bars[-1]["close"],
-        "prev_close": bars[0]["open"],
-        "bars": bars,
-        "source": "okx",
-    }
-
-
-# ── 5. Alpaca 适配器（美股 / 加密，需环境变量 Key） ────────────────────────────
-
-_ALPACA_TF_MAP = {
-    "1m": "1Min",
-    "5m": "5Min",
-    "15m": "15Min",
-    "30m": "30Min",
-    "1h": "1Hour",
-    "4h": "4Hour",
-    "1d": "1Day",
-    "1wk": "1Week",
-    "1mo": "1Month",
-}
-
-
-def fetch_alpaca_ohlcv(symbol: str, interval: str = "1h", range_str: str | None = "auto") -> dict[str, Any]:
-    api_key = os.getenv("ALPACA_API_KEY") or os.getenv("APCA_API_KEY_ID")
-    secret_key = os.getenv("ALPACA_SECRET_KEY") or os.getenv("APCA_API_SECRET_KEY")
-    if not api_key or not secret_key:
-        raise ValueError("Alpaca 数据源需要设置环境变量 ALPACA_API_KEY 与 ALPACA_SECRET_KEY")
-    if interval not in _ALPACA_TF_MAP:
-        raise ValueError(f"Alpaca 不支持周期 '{interval}'，可选: {sorted(_ALPACA_TF_MAP)}")
-
-    resolved_range = resolve_range(interval, range_str)
-    tf = _ALPACA_TF_MAP[interval]
-    hdrs = {"APCA-API-KEY-ID": api_key, "APCA-API-SECRET-KEY": secret_key}
-    sym = symbol.upper()
-
-    if "/" in sym:
-        url = "https://data.alpaca.markets/v1beta3/crypto/us/bars"
-        raw = _http_get_json(url, params={"symbols": sym, "timeframe": tf, "limit": 500}, headers=hdrs)
-        bar_list = ((raw.get("bars") or {}) if isinstance(raw, dict) else {}).get(sym, [])
-    else:
-        url = f"https://data.alpaca.markets/v2/stocks/{urllib.parse.quote(sym)}/bars"
-        raw = _http_get_json(url, params={"timeframe": tf, "limit": 500, "adjustment": "split"}, headers=hdrs)
-        bar_list = (raw.get("bars") or []) if isinstance(raw, dict) else []
+    if not isinstance(raw, dict) or raw.get("status") == "error" or not raw.get("values"):
+        msg = raw.get("message") if isinstance(raw, dict) else str(raw)
+        raise RuntimeError(f"Twelve Data 返回错误 ({td_sym}): {msg}")
 
     is_intraday = interval in INTRADAY_INTERVALS
-    raw_bars = []
-    for b in bar_list:
-        dt = datetime.fromisoformat(b["t"].replace("Z", "+00:00"))
+    raw_bars: list[dict[str, Any]] = []
+    for row in raw["values"]:
+        dt_str = str(row.get("datetime", "")).strip()
+        if not dt_str:
+            continue
+        if len(dt_str) > 10:
+            dt = datetime.strptime(dt_str[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            ts = int(dt.timestamp())
+            date_str = dt.strftime("%Y-%m-%d")
+        else:
+            dt = datetime.strptime(dt_str[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            ts = int(dt.timestamp())
+            date_str = dt_str[:10]
         raw_bars.append(
             {
-                "ts": int(dt.timestamp()),
-                "open": b.get("o"),
-                "high": b.get("h"),
-                "low": b.get("l"),
-                "close": b.get("c"),
-                "volume": b.get("v", 0),
+                "ts": ts,
+                "date_str": date_str,
+                "open": row.get("open"),
+                "high": row.get("high"),
+                "low": row.get("low"),
+                "close": row.get("close"),
+                "volume": row.get("volume", 0),
             }
         )
-    bars = _sanitize_bars(raw_bars, is_intraday=is_intraday)
-    if not bars:
-        raise RuntimeError(f"Alpaca 未返回 {sym} 的有效 K 线")
 
-    return {
-        "provider": "alpaca",
-        "symbol": sym,
-        "display_name": sym,
-        "currency": "USD",
-        "exchange": "ALPACA",
+    bars = _sanitize_bars(raw_bars, is_intraday=is_intraday, decimals=decimals)
+    if not bars:
+        raise RuntimeError(f"Twelve Data 未解析出 {td_sym} 有效 K 线")
+
+    out = {
+        "provider": "twelvedata",
+        "symbol": clean_code,
+        "display_name": display_name,
+        "currency": currency,
+        "exchange": "FX",
+        "decimals": decimals,
+        "pip_size": pip_size,
         "interval": interval,
         "range": range_str or "auto",
         "resolved_range": resolved_range,
         "is_intraday": is_intraday,
         "last_price": bars[-1]["close"],
-        "prev_close": bars[0]["open"],
+        "prev_close": bars[-2]["close"] if len(bars) >= 2 else bars[0]["open"],
         "bars": bars,
-        "source": "alpaca",
+        "source": "twelvedata",
     }
+    with _CACHE_LOCK:
+        _TD_CACHE[tkey] = (now, out)
+    return out
+
+
+# ── 4. L1 实时报价：Swissquote BBO 主源 + 东财 push2 兜底 ─────────────────────
+
+def fetch_swissquote_quote(symbol: str) -> dict[str, Any]:
+    """拉取瑞士瑞讯银行公开 BBO 实时买一/卖一、点差及中间价（免 Key）。"""
+    spec = _resolve_fx_spec(symbol)
+    if not spec or not spec.get("swissquote"):
+        raise ValueError(f"Swissquote BBO 不支持标的 '{symbol}'")
+
+    base, quote = spec["swissquote"]
+    clean_code = spec["code"]
+    decimals = spec["decimals"]
+    pip_size = spec["pip_size"]
+    cache_key = f"sq:{base}/{quote}"
+
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _TICK_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < TICK_CACHE_TTL_SECONDS:
+            return cached[1]
+
+    raw = _http_get_json(f"{SWISSQUOTE_BBO_URL}/{base}/{quote}", timeout=6)
+    if not isinstance(raw, list) or not raw:
+        raise RuntimeError(f"Swissquote 未返回 {clean_code} BBO 报价")
+
+    best_bid: float | None = None
+    best_ask: float | None = None
+    best_profile = "standard"
+    best_ts_ms: int | None = None
+
+    priority = {"prime": 0, "elite": 1, "premium": 2, "standard": 3}
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        ts_val = entry.get("ts")
+        if _is_finite(ts_val):
+            best_ts_ms = int(float(ts_val))
+        profiles = entry.get("spreadProfilePrices")
+        if not isinstance(profiles, list) or not profiles:
+            continue
+        sorted_prof = sorted(profiles, key=lambda p: priority.get(str(p.get("spreadProfile", "")).lower(), 99))
+        for p in sorted_prof:
+            b, a = p.get("bid"), p.get("ask")
+            if _is_finite(b) and _is_finite(a) and float(b) > 0 and float(a) > 0:
+                best_bid = float(b)
+                best_ask = float(a)
+                best_profile = str(p.get("spreadProfile", "standard")).lower()
+                break
+        if best_bid is not None and best_ask is not None:
+            break
+
+    if best_bid is None or best_ask is None:
+        raise RuntimeError(f"Swissquote BBO 报价字段无效 ({clean_code})")
+
+    mid = (best_bid + best_ask) / 2.0
+    spread = max(best_ask - best_bid, 0.0)
+    spread_pips = round(spread / pip_size, 2) if pip_size > 0 else 0.0
+    ts_sec = (best_ts_ms // 1000) if best_ts_ms and best_ts_ms > 10_000_000_000 else int(time.time())
+
+    out = {
+        "symbol": clean_code,
+        "bid": round(best_bid, decimals),
+        "ask": round(best_ask, decimals),
+        "mid": round(mid, decimals),
+        "spread": round(spread, decimals),
+        "spread_pips": spread_pips,
+        "pip_size": pip_size,
+        "decimals": decimals,
+        "profile": best_profile,
+        "ts": ts_sec,
+        "source": f"swissquote(BBO/{best_profile})",
+    }
+    with _CACHE_LOCK:
+        _TICK_CACHE[cache_key] = (now, out)
+    return out
+
+
+def fetch_fx_live_quote(symbol: str) -> dict[str, Any]:
+    """L1 实时报价总入口：G10/交叉盘优先 Swissquote BBO，DXY/USDCNH 及异常时走东财 push2。"""
+    spec = _resolve_fx_spec(symbol)
+    if spec and spec.get("swissquote"):
+        try:
+            return fetch_swissquote_quote(spec["code"])
+        except Exception:
+            pass
+    return fetch_eastmoney_snapshot(symbol)
+
+
+# ── 5. 动静分离融合管道 (provider="fx") ───────────────────────────────────────
+
+def _get_fx_history(
+    symbol: str,
+    interval: str,
+    range_str: str | None,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """低频获取外汇历史底图并长缓存（默认 10 分钟），主源 Yahoo + 兜底东财/TwelveData。"""
+    spec = _resolve_fx_spec(symbol)
+    clean_code = spec["code"] if spec else symbol.strip().upper()
+    resolved_range = resolve_range(interval, range_str)
+    hkey = (clean_code, interval, resolved_range)
+    now = time.time()
+
+    if not force_refresh:
+        with _CACHE_LOCK:
+            cached = _HIST_CACHE.get(hkey)
+            if cached and (now - cached[0]) < HIST_CACHE_TTL_SECONDS:
+                return cached[1]
+
+    candidates: list[tuple[str, Any]] = [
+        ("yahoo", lambda: fetch_yahoo_ohlcv(clean_code, interval=interval, range_str=range_str)),
+        ("eastmoney", lambda: fetch_eastmoney_ohlcv(clean_code, interval=interval, range_str=range_str)),
+    ]
+    if os.getenv("TWELVEDATA_API_KEY"):
+        candidates.append(
+            ("twelvedata", lambda: fetch_twelvedata_ohlcv(clean_code, interval=interval, range_str=range_str))
+        )
+
+    errors: list[str] = []
+    result: dict[str, Any] | None = None
+    for name, fn in candidates:
+        try:
+            result = fn()
+            break
+        except Exception as exc:
+            errors.append(f"{name}: {exc}")
+
+    if result is None:
+        with _CACHE_LOCK:
+            stale = _HIST_CACHE.get(hkey)
+            if stale:
+                return stale[1]
+        raise RuntimeError(f"所有外汇历史数据源均不可用 ({clean_code}): {'; '.join(errors)}")
+
+    with _CACHE_LOCK:
+        _HIST_CACHE[hkey] = (now, result)
+    return result
+
+
+def _merge_live_tick_into_bars(
+    hist: dict[str, Any],
+    quote: dict[str, Any],
+) -> dict[str, Any]:
+    """将 L1 实时报价无破坏地合并至历史 K 线尾部（或滚出新周期 Bar）。"""
+    decimals = int(hist.get("decimals", 5))
+    px = round(float(quote["mid"]), decimals)
+    out = dict(hist)
+    bars = [dict(b) for b in hist["bars"]]
+    interval = hist["interval"]
+    tick_ts = int(quote.get("ts") or time.time())
+
+    if bars:
+        if hist["is_intraday"]:
+            b_sec = _BUCKET_SECONDS.get(interval, 3600)
+            b_ts = (tick_ts // b_sec) * b_sec
+            last_ts = int(bars[-1]["time"])
+            if b_ts > last_ts:
+                prev_c = float(bars[-1]["close"])
+                bars.append(
+                    {
+                        "time": b_ts,
+                        "open": prev_c,
+                        "high": round(max(prev_c, px), decimals),
+                        "low": round(min(prev_c, px), decimals),
+                        "close": px,
+                        "volume": 0.0,
+                    }
+                )
+            else:
+                cur = bars[-1]
+                cur["close"] = px
+                cur["high"] = round(max(float(cur["high"]), px), decimals)
+                cur["low"] = round(min(float(cur["low"]), px), decimals)
+        else:
+            cur = bars[-1]
+            cur["close"] = px
+            cur["high"] = round(max(float(cur["high"]), px), decimals)
+            cur["low"] = round(min(float(cur["low"]), px), decimals)
+
+    out["provider"] = "fx"
+    out["bars"] = bars
+    out["last_price"] = px
+    out["quote"] = quote
+    out["source"] = f"{hist.get('source', 'yahoo')} + {quote.get('source', 'live')}"
+    return out
+
+
+def fetch_fx_composite(
+    symbol: str,
+    interval: str = "1h",
+    range_str: str | None = "auto",
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """动静分离外汇主通道：10 分钟缓存历史底图 + L1 Swissquote BBO / 东财实时报价。"""
+    hist = _get_fx_history(symbol, interval=interval, range_str=range_str, force_refresh=force_refresh)
+    try:
+        quote = fetch_fx_live_quote(hist["symbol"])
+        return _merge_live_tick_into_bars(hist, quote)
+    except Exception:
+        out = dict(hist)
+        out["provider"] = "fx"
+        out["bars"] = [dict(b) for b in hist["bars"]]
+        return out
 
 
 # ── 6. 本地 CSV 适配器 ────────────────────────────────────────────────────────
@@ -768,17 +1201,21 @@ def load_csv_ohlcv(csv_path: str, symbol: str | None = None) -> dict[str, Any]:
                 }
             )
 
-    bars = _sanitize_bars(raw_bars, is_intraday=any_intraday)
+    sym_name = (inferred_sym or p.stem).upper()
+    spec = _resolve_fx_spec(sym_name)
+    decimals = spec["decimals"] if spec else 5
+    bars = _sanitize_bars(raw_bars, is_intraday=any_intraday, decimals=decimals)
     if not bars:
         raise ValueError(f"CSV 中未解析出有效 OHLCV K 线: {csv_path}")
 
-    sym_name = (inferred_sym or p.stem).upper()
     return {
         "provider": "csv",
         "symbol": sym_name,
-        "display_name": sym_name,
-        "currency": "USD",
+        "display_name": spec["display_name"] if spec else sym_name,
+        "currency": spec["currency"] if spec else "USD",
         "exchange": "CSV",
+        "decimals": decimals,
+        "pip_size": spec["pip_size"] if spec else 0.0001,
         "interval": "intraday" if any_intraday else "1d",
         "range": "csv",
         "resolved_range": "csv",
@@ -797,20 +1234,23 @@ def fetch_ohlcv(
     interval: str = "1h",
     range_str: str | None = "auto",
     provider: str | None = None,
-    default_provider: str = "yahoo",
-    adjust: str = "qfq",
+    default_provider: str = "fx",
     use_cache: bool = True,
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """统一多源拉取入口，支持 ``provider:SYMBOL``、自动路由与 3 秒内存缓存。"""
+    """统一外汇多源拉取入口，支持 ``provider:SYMBOL``、自动路由与动静分离缓存。"""
     if interval not in VALID_INTERVALS:
         raise ValueError(f"不支持的周期 '{interval}'，可选: {sorted(VALID_INTERVALS)}")
 
     prov, sym = parse_symbol(symbol_spec, explicit_provider=provider, default_provider=default_provider)
     resolved_range = resolve_range(interval, range_str)
-    cache_key = (prov, sym, interval, resolved_range, adjust)
+    cache_key = (prov, sym, interval, resolved_range, "fx")
     now = time.time()
 
-    if use_cache and prov != "csv":
+    if prov == "fx":
+        return fetch_fx_composite(sym, interval=interval, range_str=range_str, force_refresh=force_refresh)
+
+    if use_cache and not force_refresh and prov != "csv":
         with _CACHE_LOCK:
             cached = _CACHE.get(cache_key)
             if cached and (now - cached[0]) < CACHE_TTL_SECONDS:
@@ -819,13 +1259,9 @@ def fetch_ohlcv(
     if prov == "yahoo":
         result = fetch_yahoo_ohlcv(sym, interval=interval, range_str=range_str)
     elif prov == "eastmoney":
-        result = fetch_eastmoney_ohlcv(sym, interval=interval, range_str=range_str, adjust=adjust)
-    elif prov == "binance":
-        result = fetch_binance_ohlcv(sym, interval=interval, range_str=range_str)
-    elif prov == "okx":
-        result = fetch_okx_ohlcv(sym, interval=interval, range_str=range_str)
-    elif prov == "alpaca":
-        result = fetch_alpaca_ohlcv(sym, interval=interval, range_str=range_str)
+        result = fetch_eastmoney_ohlcv(sym, interval=interval, range_str=range_str)
+    elif prov == "twelvedata":
+        result = fetch_twelvedata_ohlcv(sym, interval=interval, range_str=range_str)
     elif prov == "csv":
         result = load_csv_ohlcv(sym)
     else:

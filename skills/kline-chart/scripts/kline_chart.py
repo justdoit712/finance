@@ -1,20 +1,20 @@
 """
-kline_chart.py — 全市场多源交互式 K 线看板 & 离线静态 HTML 导出器。
+kline_chart.py — 04-forex 外汇与美元指数交互式 K 线看板 & 离线静态 HTML 导出器。
 
-基于本地打包的 TradingView Lightweight Charts v4.2.3，通过 providers.py 统一支持
-美股/港股/A股（Yahoo / 东方财富）、贵金属、加密货币（Binance / OKX / Alpaca）与本地 CSV。
+基于本地打包的 TradingView Lightweight Charts v4.2.3，通过 providers.py 采用动静分离架构：
+  - L1 实时报价 (/api/tick): Swissquote BBO (真实 Bid / Ask / 点差) + 东方财富 push2 兜底 (DXY / USDCNH)
+  - L2 历史底图 (/api/kline): Yahoo Finance 主源 (10 分钟长缓存，支持 1h 自动聚合 4h) + 东方财富 / Twelve Data 备源
 
 用法:
     # 启动本地实时交互看板（默认配置从 assets/defaults.json 加载）
     python skills/kline-chart/scripts/kline_chart.py serve
 
-    # 指定数据源与标的（A股前复权 / 加密货币 / 美股 / 贵金属）
-    python skills/kline-chart/scripts/kline_chart.py serve --symbol eastmoney:600519 --interval 1d --color-scheme red_up
-    python skills/kline-chart/scripts/kline_chart.py serve --symbol binance:BTCUSDT --interval 15m --refresh 5
+    # 指定货币对与周期（如 USDJPY / USDCNH / DXY）
+    python skills/kline-chart/scripts/kline_chart.py serve --symbol USDJPY --interval 15m --refresh 10
+    python skills/kline-chart/scripts/kline_chart.py serve --symbol DXY --interval 1h
 
     # 导出单文件交互式静态 HTML（内嵌 Lightweight Charts 与数据，可离线分享）
-    python skills/kline-chart/scripts/kline_chart.py export --symbol yahoo:AAPL --interval 1d --range 1y -o D:/empty/aapl.html
-    python skills/kline-chart/scripts/kline_chart.py export --csv data/my_ohlcv.csv -o D:/empty/local.html
+    python skills/kline-chart/scripts/kline_chart.py export --symbol EURUSD --interval 1d --range 1y -o D:/empty/eurusd.html
 """
 from __future__ import annotations
 
@@ -63,23 +63,26 @@ def load_defaults() -> dict[str, Any]:
         with open(DEFAULTS_PATH, "r", encoding="utf-8") as f:
             return json.load(f)
     return {
-        "title": "全市场交互式 K 线看板",
-        "default_symbol": "yahoo:SPY",
-        "default_provider": "yahoo",
-        "default_interval": "1d",
+        "title": "全球外汇与美元指数 K 线看板",
+        "default_symbol": "EURUSD",
+        "default_provider": "fx",
+        "default_interval": "1h",
         "default_range": "auto",
         "default_strategy": "sma_crossover",
-        "default_refresh_seconds": 15,
+        "default_refresh_seconds": 10,
         "color_scheme": "green_up",
         "default_host": "127.0.0.1",
         "default_port": 8765,
         "symbols": [
-            {"symbol": "yahoo:SPY", "label": "标普500"},
-            {"symbol": "yahoo:AAPL", "label": "苹果"},
-            {"symbol": "eastmoney:600519", "label": "贵州茅台"},
-            {"symbol": "eastmoney:00700.HK", "label": "腾讯控股"},
-            {"symbol": "yahoo:GC=F", "label": "COMEX黄金"},
-            {"symbol": "binance:BTCUSDT", "label": "BTC/USDT"},
+            {"symbol": "EURUSD", "label": "欧元/美元"},
+            {"symbol": "USDJPY", "label": "美元/日元"},
+            {"symbol": "GBPUSD", "label": "英镑/美元"},
+            {"symbol": "AUDUSD", "label": "澳元/美元"},
+            {"symbol": "USDCAD", "label": "美元/加元"},
+            {"symbol": "USDCHF", "label": "美元/瑞郎"},
+            {"symbol": "USDCNH", "label": "离岸人民币"},
+            {"symbol": "AUDJPY", "label": "澳元/日元"},
+            {"symbol": "DXY", "label": "美元指数"},
         ],
         "indicators": {
             "sma_fast": 20,
@@ -280,9 +283,9 @@ def compute_strategy_markers(
     return markers
 
 
-def _to_line_series(times: list[str | int], vals: list[float | None]) -> list[dict[str, Any]]:
+def _to_line_series(times: list[str | int], vals: list[float | None], decimals: int = 5) -> list[dict[str, Any]]:
     return [
-        {"time": t, "value": round(v, 6)}
+        {"time": t, "value": round(v, decimals)}
         for t, v in zip(times, vals)
         if v is not None and math.isfinite(v)
     ]
@@ -304,6 +307,7 @@ def build_kline_payload(
     bb_std = float(cfg.get("bb_std", 2.0))
     rsi_period = int(cfg.get("rsi_period", 14))
 
+    decimals = int(raw_data.get("decimals", 5))
     bars = raw_data["bars"]
     times = [b["time"] for b in bars]
     closes = [b["close"] for b in bars]
@@ -348,32 +352,34 @@ def build_kline_payload(
 
     return {
         "meta": {
-            "provider": raw_data.get("provider", "yahoo"),
+            "provider": raw_data.get("provider", "fx"),
             "symbol": raw_data["symbol"],
             "display_name": raw_data.get("display_name", raw_data["symbol"]),
             "currency": raw_data.get("currency", "USD"),
-            "exchange": raw_data.get("exchange", ""),
+            "exchange": raw_data.get("exchange", "FX"),
+            "decimals": decimals,
             "interval": raw_data["interval"],
             "range": raw_data["range"],
             "resolved_range": raw_data["resolved_range"],
             "strategy": strategy,
             "is_intraday": raw_data["is_intraday"],
-            "last_price": round(last_price, 4),
-            "prev_close": round(prev_close, 4),
-            "change": round(change, 4),
+            "last_price": round(last_price, decimals),
+            "prev_close": round(prev_close, decimals),
+            "change": round(change, decimals),
             "change_pct": round(change_pct, 2),
             "bar_count": len(bars),
             "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "source": raw_data.get("source", raw_data.get("provider", "yahoo")),
+            "source": raw_data.get("source", raw_data.get("provider", "fx")),
+            "quote": raw_data.get("quote"),
         },
         "candles": candles,
         "volume": volume,
         "indicators": {
-            "sma20": _to_line_series(times, sma20_vals),
-            "sma60": _to_line_series(times, sma60_vals),
-            "bb_upper": _to_line_series(times, bb_u),
-            "bb_mid": _to_line_series(times, bb_m),
-            "bb_lower": _to_line_series(times, bb_l),
+            "sma20": _to_line_series(times, sma20_vals, decimals=decimals),
+            "sma60": _to_line_series(times, sma60_vals, decimals=decimals),
+            "bb_upper": _to_line_series(times, bb_u, decimals=decimals),
+            "bb_mid": _to_line_series(times, bb_m, decimals=decimals),
+            "bb_lower": _to_line_series(times, bb_l, decimals=decimals),
         },
         "markers": markers,
     }
@@ -412,7 +418,6 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     }
     .group { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
     .divider { width: 1px; height: 20px; background: var(--border); }
-    .brand { font-weight: 700; color: var(--accent); letter-spacing: 0.3px; margin-right: 4px; white-space: nowrap; }
     button, select, input[type="text"] {
       background: #2a2e39; color: var(--text); border: 1px solid #363a45;
       border-radius: 4px; padding: 4px 8px; font-size: 12px; outline: none;
@@ -424,7 +429,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       color: var(--accent); font-weight: 600;
     }
     button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: not-allowed; }
-    input[type="text"] { width: 125px; }
+    input[type="text"] { width: 132px; }
     label.chk {
       display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
       padding: 2px 6px; border-radius: 4px; user-select: none;
@@ -441,6 +446,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       border: 1px solid rgba(240, 185, 11, 0.35); border-radius: 4px;
       padding: 1px 6px; font-size: 11px; text-transform: uppercase;
     }
+    .bbo-pill {
+      display: none; align-items: center; gap: 8px;
+      background: #1e222d; border: 1px solid #2e3444; border-radius: 4px;
+      padding: 2px 8px; font-size: 11px; font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+    .bbo-pill .lbl { color: var(--muted); margin-right: 2px; }
+    .bbo-pill .spread { color: var(--accent); font-weight: 600; }
     .sym-title { font-size: 15px; font-weight: 700; color: #ffffff; }
     .price-big { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
     .up { color: var(--up); }
@@ -469,18 +482,16 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <body>
   <div class="app">
     <div class="toolbar">
-      <span class="brand" id="brand-title">__PAGE_TITLE__</span>
       <div class="group" id="symbol-buttons"></div>
       <div class="group">
         <select id="provider-select" title="数据源适配器">
-          <option value="auto">源: 自动推断</option>
-          <option value="yahoo">Yahoo Finance</option>
-          <option value="eastmoney">东方财富 (A股/港股)</option>
-          <option value="binance">Binance (实时)</option>
-          <option value="okx">OKX (实时)</option>
-          <option value="alpaca">Alpaca</option>
+          <option value="auto">源: 自动路由 (FX)</option>
+          <option value="fx">FX 融合 (Yahoo+Swissquote/东财)</option>
+          <option value="yahoo">Yahoo Finance (G7/DXY/CNH)</option>
+          <option value="eastmoney">东方财富 (直连/兜底)</option>
+          <option value="twelvedata">Twelve Data (需Key)</option>
         </select>
-        <input type="text" id="custom-symbol" placeholder="代码如 600519 / AAPL" />
+        <input type="text" id="custom-symbol" placeholder="如 EURUSD / EUR/JPY" />
         <button id="btn-load-symbol">加载</button>
       </div>
       <div class="divider"></div>
@@ -503,7 +514,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <label class="chk"><input type="checkbox" id="chk-sma20" checked /> <span style="color:#f0b90b">SMA20</span></label>
         <label class="chk"><input type="checkbox" id="chk-sma60" checked /> <span style="color:#42a5f5">SMA60</span></label>
         <label class="chk"><input type="checkbox" id="chk-bb" /> <span style="color:#ab47bc">布林带</span></label>
-        <label class="chk"><input type="checkbox" id="chk-vol" checked /> 成交量</label>
+        <label class="chk"><input type="checkbox" id="chk-vol" /> 成交量</label>
       </div>
       <div class="divider"></div>
       <div class="group">
@@ -517,6 +528,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <select id="refresh-select" title="自动刷新间隔">
           <option value="0">刷新: 暂停</option>
           <option value="5">刷新: 5s</option>
+          <option value="10">刷新: 10s</option>
           <option value="15">刷新: 15s</option>
           <option value="30">刷新: 30s</option>
           <option value="60">刷新: 60s</option>
@@ -533,6 +545,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <span class="sym-title" id="hdr-symbol">--</span>
         <span class="price-big" id="hdr-price">--</span>
         <span id="hdr-change">--</span>
+        <span class="bbo-pill" id="bbo-pill"></span>
         <div class="ohlcv-legend" id="ohlcv-legend"></div>
       </div>
       <div class="live-badge">
@@ -547,7 +560,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
 
     <div class="hint-footer">
-      <span>支持全市场代码: 600519.SH / 00700.HK / AAPL / GC=F / BTCUSDT | 滚轮缩放 & 拖拽平移</span>
+      <span>支持外汇代码: EURUSD / USDJPY / GBPUSD / USDCNH / AUDJPY / DXY / EUR/JPY | 滚轮缩放 & 拖拽平移</span>
       <span id="meta-summary">--</span>
     </div>
   </div>
@@ -572,7 +585,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       lastCrosshairBar: null,
       lastCrosshairVol: null,
       timerId: null,
-      loading: false,
+      klineAbort: null,
+      tickAbort: null,
+      klineSeq: 0,
+      klineInFlight: false,
+      tickInFlight: false,
     };
 
     const chartEl = document.getElementById("chart");
@@ -580,7 +597,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       layout: { background: { type: "solid", color: "#131722" }, textColor: "#d1d4dc" },
       grid: { vertLines: { color: "#1f2430" }, horzLines: { color: "#1f2430" } },
       crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-      rightPriceScale: { borderColor: "#2a2e39", scaleMargins: { top: 0.08, bottom: 0.22 } },
+      rightPriceScale: { borderColor: "#2a2e39", scaleMargins: { top: 0.08, bottom: 0.14 } },
       timeScale: { borderColor: "#2a2e39", timeVisible: true, secondsVisible: false },
       localization: { locale: "zh-CN" },
     });
@@ -594,7 +611,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       priceFormat: { type: "volume" },
       priceScaleId: "vol",
     });
-    chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.80, bottom: 0.0 } });
+    chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0.0 } });
 
     const sma20Series = chart.addLineSeries({ color: "#f0b90b", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
     const sma60Series = chart.addLineSeries({ color: "#42a5f5", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
@@ -692,6 +709,35 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       document.getElementById("btn-refresh").disabled = state.isStatic;
     }
 
+    function updatePricePrecision(decimals) {
+      const prec = Number.isInteger(decimals) ? decimals : 5;
+      const minMove = Number(Math.pow(10, -prec).toFixed(prec));
+      candleSeries.applyOptions({
+        priceFormat: { type: "price", precision: prec, minMove },
+      });
+    }
+
+    function updateBboPill(quote) {
+      const el = document.getElementById("bbo-pill");
+      if (!quote) {
+        el.style.display = "none";
+        el.innerHTML = "";
+        return;
+      }
+      if (quote.bid !== null && quote.bid !== undefined && quote.ask !== null && quote.ask !== undefined) {
+        el.style.display = "inline-flex";
+        el.innerHTML =
+          `<span><span class="lbl">Bid</span>${quote.bid}</span>` +
+          `<span><span class="lbl">Ask</span>${quote.ask}</span>` +
+          `<span class="spread">点差 ${quote.spread_pips} pips</span>`;
+      } else if (quote.source) {
+        el.style.display = "inline-flex";
+        el.innerHTML = `<span><span class="lbl">实时</span>${quote.source}</span>`;
+      } else {
+        el.style.display = "none";
+      }
+    }
+
     function updateLegend(bar, volBar) {
       if (!bar) return;
       const cls = bar.close >= bar.open ? "up" : "down";
@@ -745,13 +791,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       document.getElementById("live-text").textContent = text;
     }
 
-    function applyPayload(payload, isTimerRefresh) {
-      showError("");
-      const meta = payload.meta;
-      const key = `${meta.provider}|${meta.symbol}|${meta.interval}|${meta.range}|${meta.strategy}`;
-      const sameSeries = isTimerRefresh && key === state.lastKey && state.lastPayload;
-
-      document.getElementById("hdr-provider").textContent = meta.provider || "auto";
+    function applyHeaderMeta(meta, markerCount) {
+      document.getElementById("hdr-provider").textContent = meta.provider || "fx";
       const titleText = meta.display_name && meta.display_name !== meta.symbol
         ? `${meta.display_name} · ${meta.interval} (${meta.resolved_range})`
         : `${meta.symbol} · ${meta.interval} (${meta.resolved_range})`;
@@ -761,13 +802,24 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       const chgEl = document.getElementById("hdr-change");
       const upDown = meta.change >= 0 ? "up" : "down";
       const sign = meta.change >= 0 ? "+" : "";
-      priceEl.textContent = `${meta.last_price} ${meta.currency || ""}`.trim();
+      priceEl.textContent = `${meta.last_price}`;
       priceEl.className = `price-big ${upDown}`;
       chgEl.textContent = `${sign}${meta.change} (${sign}${meta.change_pct}%)`;
       chgEl.className = upDown;
+      updateBboPill(meta.quote);
 
       document.getElementById("meta-summary").textContent =
-        `K线: ${meta.bar_count} 根 | 信号: ${payload.markers.length} 次 | 数据源: ${meta.source} | 更新于: ${meta.updated_at}`;
+        `K线: ${meta.bar_count} 根 | 信号: ${markerCount} 次 | 数据源: ${meta.source} | 更新于: ${meta.updated_at}`;
+    }
+
+    function applyPayload(payload, isTimerRefresh) {
+      showError("");
+      const meta = payload.meta;
+      const key = `${meta.provider}|${meta.symbol}|${meta.interval}|${meta.range}|${meta.strategy}`;
+      const sameSeries = isTimerRefresh && key === state.lastKey && state.lastPayload;
+
+      updatePricePrecision(meta.decimals);
+      applyHeaderMeta(meta, payload.markers.length);
 
       const prevCandles = state.lastPayload ? state.lastPayload.candles : [];
       const newCandles = payload.candles;
@@ -816,9 +868,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       else setLiveStatus("paused", `已暂停自动刷新 · ${meta.updated_at}`);
     }
 
-    async function fetchAndRender(isTimerRefresh) {
-      if (state.isStatic || state.loading) return;
-      state.loading = true;
+    async function fetchAndRender(forceReload) {
+      if (state.isStatic) return;
+      if (state.klineAbort) state.klineAbort.abort();
+      if (state.tickAbort) {
+        state.tickAbort.abort();
+        state.tickAbort = null;
+      }
+      const controller = new AbortController();
+      state.klineAbort = controller;
+      const seq = ++state.klineSeq;
+      state.klineInFlight = true;
+      setLiveStatus("", `加载 ${state.symbol} (${state.interval})...`);
       try {
         const qs = new URLSearchParams({
           symbol: state.symbol,
@@ -827,22 +888,121 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           range: state.range,
           strategy: state.strategy,
         });
-        const resp = await fetch(`/api/kline?${qs.toString()}`);
+        if (forceReload) qs.set("refresh", "1");
+        const resp = await fetch(`/api/kline?${qs.toString()}`, { signal: controller.signal });
         const data = await resp.json();
+        if (seq !== state.klineSeq) return;
         if (!resp.ok || data.error) throw new Error(data.error || `HTTP ${resp.status}`);
-        applyPayload(data, isTimerRefresh);
+        applyPayload(data, Boolean(forceReload));
       } catch (err) {
+        if ((err && err.name === "AbortError") || seq !== state.klineSeq) return;
         setLiveStatus("error", `拉取失败: ${err.message}`);
         showError(`拉取 ${state.symbol} 失败: ${err.message}`);
       } finally {
-        state.loading = false;
+        if (seq === state.klineSeq) {
+          state.klineInFlight = false;
+          if (state.klineAbort === controller) state.klineAbort = null;
+        }
+      }
+    }
+
+    function applyTick(tick, startSeq) {
+      if (startSeq !== undefined && startSeq !== state.klineSeq) return;
+      showError("");
+      const meta = tick.meta;
+      const key = `${meta.provider}|${meta.symbol}|${meta.interval}|${meta.range}|${meta.strategy}`;
+      if (!state.lastPayload || key !== state.lastKey) {
+        fetchAndRender(false);
+        return;
+      }
+
+      applyHeaderMeta(meta, (tick.markers || []).length);
+
+      const bars = state.lastPayload.candles;
+      const vols = state.lastPayload.volume;
+      const indState = state.lastPayload.indicators;
+      const newC = tick.candle;
+      const c = getColors();
+      const rawV = tick.volume || { time: newC.time, value: 0 };
+      const newV = {
+        time: rawV.time,
+        value: rawV.value,
+        color: newC.close >= newC.open ? c.upVol : c.downVol,
+      };
+
+      if (bars.length > 0 && newC.time === bars[bars.length - 1].time) {
+        bars[bars.length - 1] = newC;
+        if (vols.length > 0) vols[vols.length - 1] = newV;
+      } else if (bars.length === 0 || newC.time > bars[bars.length - 1].time) {
+        bars.push(newC);
+        vols.push(newV);
+      }
+
+      candleSeries.update(newC);
+      volumeSeries.update(newV);
+
+      const tInd = tick.indicators || {};
+      const seriesPairs = [
+        ["sma20", sma20Series],
+        ["sma60", sma60Series],
+        ["bb_upper", bbUpperSeries],
+        ["bb_mid", bbMidSeries],
+        ["bb_lower", bbLowerSeries],
+      ];
+      seriesPairs.forEach(([k, ser]) => {
+        const pt = tInd[k];
+        if (!pt) return;
+        const arr = indState[k] || (indState[k] = []);
+        if (arr.length > 0 && arr[arr.length - 1].time === pt.time) arr[arr.length - 1] = pt;
+        else if (arr.length === 0 || pt.time > arr[arr.length - 1].time) arr.push(pt);
+        ser.update(pt);
+      });
+
+      candleSeries.setMarkers(tick.markers || []);
+      state.lastPayload.markers = tick.markers || [];
+      state.lastPayload.meta = meta;
+      if (!state.lastCrosshairBar) updateLegend(newC, newV);
+
+      if (state.refreshSec > 0) setLiveStatus("", `实时轮询中 · 每 ${state.refreshSec}s · ${meta.updated_at}`);
+    }
+
+    async function fetchTick() {
+      if (state.isStatic || state.klineInFlight || state.tickInFlight) return;
+      if (!state.lastPayload) {
+        await fetchAndRender(false);
+        return;
+      }
+      const startSeq = state.klineSeq;
+      const controller = new AbortController();
+      state.tickAbort = controller;
+      state.tickInFlight = true;
+      try {
+        const qs = new URLSearchParams({
+          symbol: state.symbol,
+          provider: state.provider,
+          interval: state.interval,
+          range: state.range,
+          strategy: state.strategy,
+        });
+        const resp = await fetch(`/api/tick?${qs.toString()}`, { signal: controller.signal });
+        const data = await resp.json();
+        if (startSeq !== state.klineSeq) return;
+        if (!resp.ok || data.error) throw new Error(data.error || `HTTP ${resp.status}`);
+        applyTick(data, startSeq);
+      } catch (err) {
+        if ((err && err.name === "AbortError") || startSeq !== state.klineSeq) return;
+        setLiveStatus("error", `刷新失败: ${err.message}`);
+        showError(`刷新 ${state.symbol} 失败: ${err.message}`);
+      } finally {
+        state.tickInFlight = false;
+        if (state.tickAbort === controller) state.tickAbort = null;
       }
     }
 
     function resetTimer() {
       if (state.timerId) { clearInterval(state.timerId); state.timerId = null; }
       if (!state.isStatic && state.refreshSec > 0) {
-        state.timerId = setInterval(() => fetchAndRender(true), state.refreshSec * 1000);
+        state.timerId = setInterval(() => fetchTick(), state.refreshSec * 1000);
       }
     }
 
@@ -906,7 +1066,7 @@ def render_html(
     else:
         script_tag = '<script src="/assets/lightweight-charts.standalone.production.js"></script>'
 
-    title = app_config.get("title") or "全市场交互式 K 线看板"
+    title = app_config.get("title") or "全球外汇与美元指数 K 线看板"
     cfg_json = json.dumps(app_config, ensure_ascii=False).replace("</", "<\\/")
     payload_json = (
         json.dumps(initial_payload, ensure_ascii=False).replace("</", "<\\/")
@@ -924,7 +1084,7 @@ def render_html(
 # ── 本地 HTTP 实时看板服务 ────────────────────────────────────────────────────
 
 def make_handler(defaults: dict[str, Any], app_config: dict[str, Any]):
-    default_provider = defaults.get("default_provider", "yahoo")
+    default_provider = defaults.get("default_provider", "fx")
 
     class KlineHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -947,11 +1107,60 @@ def make_handler(defaults: dict[str, Any], app_config: dict[str, Any]):
                 self._send_bytes(200, "text/html; charset=utf-8", html.encode("utf-8"))
                 return
 
+            if path == "/api/health":
+                self._send_bytes(200, "application/json; charset=utf-8", b'{"status":"ok"}')
+                return
+
             if path == "/assets/lightweight-charts.standalone.production.js":
                 if not LWC_JS_PATH.exists():
                     self._send_bytes(404, "text/plain; charset=utf-8", b"Lightweight Charts bundle not found")
                     return
                 self._send_bytes(200, "application/javascript; charset=utf-8", LWC_JS_PATH.read_bytes())
+                return
+
+            if path == "/api/tick":
+                qs = urllib.parse.parse_qs(parsed.query)
+                symbol = (qs.get("symbol", [app_config["symbol"]])[0] or app_config["symbol"]).strip()
+                provider = (qs.get("provider", [app_config.get("provider", "auto")])[0] or "auto").strip()
+                interval = (qs.get("interval", [app_config["interval"]])[0] or app_config["interval"]).strip()
+                range_str = (qs.get("range", [app_config["range"]])[0] or app_config["range"]).strip()
+                strategy = (qs.get("strategy", [app_config["strategy"]])[0] or app_config["strategy"]).strip()
+                try:
+                    raw_data = providers.fetch_ohlcv(
+                        symbol_spec=symbol,
+                        interval=interval,
+                        range_str=range_str,
+                        provider=provider,
+                        default_provider=default_provider,
+                    )
+                    payload = build_kline_payload(raw_data, strategy=strategy, defaults=defaults)
+                    tick_out = {
+                        "meta": payload["meta"],
+                        "candle": payload["candles"][-1],
+                        "volume": payload["volume"][-1],
+                        "indicators": {
+                            k: (v[-1] if v else None)
+                            for k, v in payload["indicators"].items()
+                        },
+                        "markers": payload["markers"],
+                    }
+                    self._send_bytes(
+                        200,
+                        "application/json; charset=utf-8",
+                        json.dumps(tick_out, ensure_ascii=False).encode("utf-8"),
+                    )
+                except ValueError as exc:
+                    self._send_bytes(
+                        400,
+                        "application/json; charset=utf-8",
+                        json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"),
+                    )
+                except Exception as exc:
+                    self._send_bytes(
+                        502,
+                        "application/json; charset=utf-8",
+                        json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"),
+                    )
                 return
 
             if path == "/api/kline":
@@ -961,6 +1170,7 @@ def make_handler(defaults: dict[str, Any], app_config: dict[str, Any]):
                 interval = (qs.get("interval", [app_config["interval"]])[0] or app_config["interval"]).strip()
                 range_str = (qs.get("range", [app_config["range"]])[0] or app_config["range"]).strip()
                 strategy = (qs.get("strategy", [app_config["strategy"]])[0] or app_config["strategy"]).strip()
+                force_refresh = (qs.get("refresh", ["0"])[0] == "1")
 
                 try:
                     raw_data = providers.fetch_ohlcv(
@@ -969,6 +1179,7 @@ def make_handler(defaults: dict[str, Any], app_config: dict[str, Any]):
                         range_str=range_str,
                         provider=provider,
                         default_provider=default_provider,
+                        force_refresh=force_refresh,
                     )
                     payload = build_kline_payload(raw_data, strategy=strategy, defaults=defaults)
                     self._send_bytes(
@@ -998,7 +1209,7 @@ def make_handler(defaults: dict[str, Any], app_config: dict[str, Any]):
 def cmd_serve(args: argparse.Namespace, defaults: dict[str, Any]) -> None:
     app_config = {
         "mode": "live",
-        "title": defaults.get("title", "全市场交互式 K 线看板"),
+        "title": defaults.get("title", "全球外汇与美元指数 K 线看板"),
         "symbol": args.symbol.strip(),
         "provider": args.provider,
         "interval": args.interval,
@@ -1011,7 +1222,7 @@ def cmd_serve(args: argparse.Namespace, defaults: dict[str, Any]) -> None:
     handler_cls = make_handler(defaults, app_config)
     server = ThreadingHTTPServer((args.host, args.port), handler_cls)
     url = f"http://{args.host}:{args.port}/"
-    print(f"→ 交互式 K 线看板已启动: {url}")
+    print(f"→ 外汇交互式 K 线看板已启动: {url}")
     print(
         f"  默认标的={app_config['symbol']} | 周期={app_config['interval']} | "
         f"自动刷新={app_config['refresh']}s | 策略={app_config['strategy']} | 配色={app_config['color_scheme']}"
@@ -1030,7 +1241,7 @@ def cmd_serve(args: argparse.Namespace, defaults: dict[str, Any]) -> None:
 
 
 def cmd_export(args: argparse.Namespace, defaults: dict[str, Any]) -> None:
-    default_provider = defaults.get("default_provider", "yahoo")
+    default_provider = defaults.get("default_provider", "fx")
     if args.csv:
         raw_data = providers.load_csv_ohlcv(
             args.csv,
@@ -1049,7 +1260,7 @@ def cmd_export(args: argparse.Namespace, defaults: dict[str, Any]) -> None:
     payload = build_kline_payload(raw_data, strategy=args.strategy, defaults=defaults)
     app_config = {
         "mode": "static",
-        "title": defaults.get("title", "全市场交互式 K 线看板"),
+        "title": defaults.get("title", "全球外汇与美元指数 K 线看板"),
         "symbol": payload["meta"]["symbol"],
         "provider": payload["meta"]["provider"],
         "interval": payload["meta"]["interval"],
@@ -1065,9 +1276,9 @@ def cmd_export(args: argparse.Namespace, defaults: dict[str, Any]) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html, encoding="utf-8")
     print(
-        f"✓ 已导出离线交互 K 线 HTML: {out_path} "
+        f"✓ 已导出离线外汇 K 线 HTML: {out_path} "
         f"({out_path.stat().st_size:,} bytes, {payload['meta']['bar_count']} 根 K 线, "
-        f"{len(payload['markers'])} 个策略信号, 数据源={payload['meta']['provider']})"
+        f"{len(payload['markers'])} 个策略信号, 数据源={payload['meta']['source']})"
     )
 
     if args.open:
@@ -1079,7 +1290,7 @@ def cmd_export(args: argparse.Namespace, defaults: dict[str, Any]) -> None:
 def main() -> None:
     defaults = load_defaults()
     parser = argparse.ArgumentParser(
-        description="全市场多源交互式 K 线看板 & 静态 HTML 导出器 (TradingView Lightweight Charts)"
+        description="04-forex 外汇交互式 K 线看板 & 静态 HTML 导出器 (TradingView Lightweight Charts)"
     )
     sub = parser.add_subparsers(dest="mode", required=True)
 
@@ -1087,12 +1298,12 @@ def main() -> None:
     color_choices = ["green_up", "red_up"]
 
     p_serve = sub.add_parser("serve", help="启动本地实时轮询 K 线看板")
-    p_serve.add_argument("--symbol", default=defaults.get("default_symbol", "yahoo:SPY"), help="默认标的代码 (支持 provider:SYMBOL)")
+    p_serve.add_argument("--symbol", default=defaults.get("default_symbol", "EURUSD"), help="默认标的代码 (支持 provider:SYMBOL)")
     p_serve.add_argument("--provider", default="auto", choices=provider_choices, help="强制数据源或 auto 自动推断")
-    p_serve.add_argument("--interval", default=defaults.get("default_interval", "1d"), choices=sorted(providers.VALID_INTERVALS))
+    p_serve.add_argument("--interval", default=defaults.get("default_interval", "1h"), choices=sorted(providers.VALID_INTERVALS))
     p_serve.add_argument("--range", default=defaults.get("default_range", "auto"), choices=sorted(providers.VALID_RANGES))
     p_serve.add_argument("--strategy", default=defaults.get("default_strategy", "sma_crossover"), choices=sorted(VALID_STRATEGIES))
-    p_serve.add_argument("--refresh", type=int, default=int(defaults.get("default_refresh_seconds", 15)), help="自动刷新间隔(秒)，0为暂停")
+    p_serve.add_argument("--refresh", type=int, default=int(defaults.get("default_refresh_seconds", 10)), help="自动刷新间隔(秒)，0为暂停")
     p_serve.add_argument("--color-scheme", default=defaults.get("color_scheme", "green_up"), choices=color_choices)
     p_serve.add_argument("--host", default=defaults.get("default_host", "127.0.0.1"))
     p_serve.add_argument("--port", type=int, default=int(defaults.get("default_port", 8765)))
@@ -1100,7 +1311,7 @@ def main() -> None:
     p_serve.set_defaults(func=cmd_serve)
 
     p_exp = sub.add_parser("export", help="导出自包含交互式静态 HTML 文件")
-    p_exp.add_argument("--symbol", default=defaults.get("default_symbol", "yahoo:SPY"), help="标的代码 (支持 provider:SYMBOL)")
+    p_exp.add_argument("--symbol", default=defaults.get("default_symbol", "EURUSD"), help="标的代码 (支持 provider:SYMBOL)")
     p_exp.add_argument("--provider", default="auto", choices=provider_choices, help="强制数据源或 auto 自动推断")
     p_exp.add_argument("--csv", help="可选：从本地 OHLCV CSV 读取行情（替代在线拉取）")
     p_exp.add_argument("--interval", default="1d", choices=sorted(providers.VALID_INTERVALS))
