@@ -1039,11 +1039,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       else if (u.premium_pct < -0.01) card.classList.add("neg");
       const sign = u.premium_pct > 0 ? "+" : "";
       const depegSign = u.depeg_pct > 0 ? "+" : "";
-      document.getElementById("usdt-val").textContent = `USDT/CNY 买${u.c2c_buy.toFixed(2)} / 卖${u.c2c_sell.toFixed(2)}`;
+      const srcTag = u.c2c_source || "BN C2C";
+      document.getElementById("usdt-val").textContent = `${srcTag} 买${u.c2c_buy.toFixed(2)} / 卖${u.c2c_sell.toFixed(2)}`;
       document.getElementById("usdt-prem").textContent = `溢价 ${sign}${u.premium_pct.toFixed(2)}%`;
+      const detailTxt = u.c2c_detail ? ` · ${u.c2c_detail}` : "";
+      const invTxt = u.inverted_spread ? " | 注: 当前卖U高于买U(银行卡/风控溢价)" : "";
       card.title =
-        `数据源: ${u.c2c_source} (买${u.c2c_buy} / 卖${u.c2c_sell} / 均${u.c2c_mid}) | ` +
-        `理论折算 ${u.theoretical} (USDCNH ${u.usdcnh} × USDT/USD ${u.usdt_usd}, 锚定偏离 ${depegSign}${u.depeg_pct}%) | ` +
+        `数据源: ${srcTag}${detailTxt} (买${u.c2c_buy} / 卖${u.c2c_sell} / 均${u.c2c_mid}) | ` +
+        `理论折算 ${u.theoretical} (USDCNH ${u.usdcnh} × USDT/USD ${u.usdt_usd}, 锚定偏离 ${depegSign}${u.depeg_pct}%)${invTxt} | ` +
         `更新: ${u.updated_at} | 点击查看 USDTCNH 折算 K 线`;
     }
 

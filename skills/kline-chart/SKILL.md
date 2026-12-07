@@ -42,9 +42,9 @@ skills/kline-chart/
 | `EURUSD` | 欧元/美元 | `EUR/USD` | `EURUSD=X` | `119.EURUSD` | `EUR/USD` |
 | `GBPUSD` | 英镑/美元 | `GBP/USD` | `GBPUSD=X` | `119.GBPUSD` | `GBP/USD` |
 | `AUDUSD` | 澳元/美元 | `AUD/USD` | `AUDUSD=X` | `119.AUDUSD` | `AUD/USD` |
-| `USDTCNH` | USDT 理论折算人民币 | `OKX C2C / Binance P2P` | `USDCNH × USDT-USD` | — | — |
+| `USDTCNH` | USDT 理论折算人民币 | `BN C2C / OKX C2C` | `USDCNH × USDT-USD` | — | — |
 
-> 顶部状态栏同步内置 **USDT/CNY 场外溢价监控卡**（`/api/usdt-cny`：OKX C2C 主源 / Binance P2P 备源，跳过置顶与极小额挂单取有效前 5 档中位数，计算相对 `USDCNH` 的场外溢价率），点击卡片可一键查看 `USDTCNH` 理论折算 K 线。
+> 顶部状态栏同步内置 **USDT/CNY 场外溢价监控卡**（`/api/usdt-cny`：Binance C2C 主源 / OKX C2C 备源，清洗 `maxAmount >= 5000` 与置顶广告后取有效前 5 档中位数，计算相对 `USDCNH` 的场外溢价率），点击卡片可一键查看 `USDTCNH` 理论折算 K 线。
 
 > 也支持直接输入任意 6 位交叉盘（如 `EURJPY`、`EUR/GBP`、`NZDUSD`）自动推断路由，或显式指定 `yahoo:EURUSD=X`、`eastmoney:100.UDI`、`twelvedata:EUR/USD`、`--csv path/to/ohlcv.csv`。
 

@@ -34,9 +34,9 @@
 | `USDCAD` | 美元/加元 | `USD/CAD` | `USDCAD=X` | `119.USDCAD` | `USD/CAD` | `USD/CAD` |
 | `USDCHF` | 美元/瑞郎 | `USD/CHF` | `USDCHF=X` | `119.USDCHF` | `USD/CHF` | `USD/CHF` |
 | `AUDJPY` | 澳元/日元 | `AUD/JPY` | `AUDJPY=X` | `119.AUDJPY` | `AUD/JPY` | `AUD/JPY` |
-| `USDTCNH` | USDT 理论折算人民币 | *场外 OKX C2C / Binance P2P* | `USDCNH × USDT-USD` | — | — | — |
+| `USDTCNH` | USDT 理论折算人民币 | *场外 BN C2C / OKX C2C* | `USDCNH × USDT-USD` | — | — | — |
 
-> 顶部状态栏内置 **USDT/CNY 场外溢价监控**（`/api/usdt-cny`）：实时抓取 OKX C2C（备源 Binance P2P）清洗前 5 档中位数，计算相对 `USDCNH` 的场外溢价率，点击卡片一键切换至 `USDTCNH` 理论折算 K 线。
+> 顶部状态栏内置 **USDT/CNY 场外溢价监控**（`/api/usdt-cny`）：实时抓取 Binance C2C（备源 OKX C2C）清洗 `maxAmount >= 5000` 前 5 档中位数，计算相对 `USDCNH` 的场外溢价率，点击卡片一键切换至 `USDTCNH` 理论折算 K 线。
 
 ---
 

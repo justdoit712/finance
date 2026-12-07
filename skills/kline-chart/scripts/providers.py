@@ -72,7 +72,16 @@ SINA_HQ_URL = "https://hq.sinajs.cn/list="
 OKX_C2C_URL = "https://www.okx.com/v3/c2c/tradingOrders/books"
 OKX_TICKER_URL = "https://www.okx.com/api/v5/market/ticker"
 OKX_CANDLES_URL = "https://www.okx.com/api/v5/market/candles"
-BINANCE_P2P_URL = "https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search"
+BINANCE_C2C_HOSTS = [
+    "https://www.binance.info",
+    "https://www.binance.com",
+]
+BINANCE_P2P_URLS = [
+    "https://www.binance.info/bapi/c2c/v2/friendly/c2c/adv/search",
+    "https://c2c.binance.com/bapi/c2c/v2/friendly/c2c/adv/search",
+    "https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search",
+]
+BINANCE_SKILL_UA = "binance-wallet/1.0.0 (Skill)"
 TWELVEDATA_URL = "https://api.twelvedata.com/time_series"
 
 _CN_TZ = timezone(timedelta(hours=8))
@@ -272,6 +281,8 @@ _USD_STRENGTH_CACHE: tuple[float, dict[str, Any]] | None = None
 USD_STRENGTH_TTL_SECONDS = 15.0
 _C2C_CACHE: tuple[float, dict[str, Any]] | None = None
 C2C_CACHE_TTL_SECONDS = 30.0
+_BN_METHODS_CACHE: tuple[float, dict[str, str]] | None = None
+_BN_PREFERRED_HOST: str | None = None
 
 
 def _http_request_text(
@@ -1566,54 +1577,198 @@ def fetch_okx_c2c_usdt_cny() -> dict[str, Any]:
     }
 
 
-def fetch_binance_p2p_usdt_cny() -> dict[str, Any]:
-    """拉取 Binance P2P USDT/CNY 商家盘口（跳过置顶与极小额挂单，取有效前 5 档中位数）。"""
-    def _extract_side(trade_type: str) -> tuple[float, int]:
-        data = _http_post_json(
-            BINANCE_P2P_URL,
-            json_body={
-                "fiat": "CNY",
-                "page": 1,
-                "rows": 20,
-                "tradeType": trade_type,
-                "asset": "USDT",
-                "countries": [],
-                "proMerchantAds": False,
-                "shieldMerchantAds": False,
-                "filterType": "all",
-                "publisherType": "merchant",
-            },
-            timeout=8,
-            direct=False,
-        )
-        rows = (data.get("data") or []) if isinstance(data, dict) else []
-        valid_prices: list[float] = []
-        for item in rows:
-            if not isinstance(item, dict):
-                continue
-            if item.get("privilegeType") is not None:
-                continue
-            adv = item.get("adv") or {}
-            px_raw = adv.get("price")
-            if not _is_finite(px_raw) or float(px_raw) <= 0:
-                continue
-            avail = float(adv.get("tradableQuantity") or 0)
-            min_amt = float(adv.get("minSingleTransAmount") or 0)
-            max_amt = float(adv.get("maxSingleTransAmount") or 0)
-            if avail < 100.0 or max_amt < 1000.0 or (max_amt > 0 and min_amt > max_amt):
-                continue
-            valid_prices.append(float(px_raw))
-        return _clean_c2c_top_median(valid_prices, top_n=5), len(valid_prices)
+def _bn_c2c_hosts() -> list[str]:
+    hosts = list(BINANCE_C2C_HOSTS)
+    if _BN_PREFERRED_HOST in hosts:
+        hosts.remove(_BN_PREFERRED_HOST)
+        hosts.insert(0, _BN_PREFERRED_HOST)
+    return hosts
 
-    c2c_buy, n_buy = _extract_side("BUY")
-    c2c_sell, n_sell = _extract_side("SELL")
-    return {
-        "c2c_buy": c2c_buy,
-        "c2c_sell": c2c_sell,
-        "valid_buy_count": n_buy,
-        "valid_sell_count": n_sell,
-        "c2c_source": "Binance P2P",
-    }
+
+def _get_binance_trade_methods() -> dict[str, str]:
+    """获取币安 CNY 支付方式映射（Alipay/WeChat/Bank），缓存 10 分钟。"""
+    global _BN_METHODS_CACHE, _BN_PREFERRED_HOST
+    now = time.time()
+    with _CACHE_LOCK:
+        if _BN_METHODS_CACHE and (now - _BN_METHODS_CACHE[0]) < 600.0:
+            return _BN_METHODS_CACHE[1]
+
+    cn_names = {"ALIPAY": "支付宝", "BANK": "银行卡", "WECHAT": "微信", "QQWallet": "QQ钱包"}
+    mapping = dict(cn_names)
+    hdrs = {"User-Agent": BINANCE_SKILL_UA, "Accept": "application/json"}
+    for host in _bn_c2c_hosts():
+        try:
+            raw = _http_get_json(
+                f"{host}/bapi/c2c/v1/public/c2c/agent/trade-methods",
+                params={"fiat": "CNY"},
+                headers=hdrs,
+                timeout=4,
+                direct=False,
+            )
+            if isinstance(raw, dict) and raw.get("success") and isinstance(raw.get("data"), list):
+                _BN_PREFERRED_HOST = host
+                for item in raw["data"]:
+                    ident = str(item.get("identifier", "")).strip()
+                    if ident:
+                        mapping[ident] = cn_names.get(ident, str(item.get("tradeMethodShortName") or ident))
+                break
+        except Exception:
+            continue
+    with _CACHE_LOCK:
+        _BN_METHODS_CACHE = (now, mapping)
+    return mapping
+
+
+def _fetch_binance_agent_c2c() -> dict[str, Any]:
+    """优先调用币安官方免鉴权 agent/ad-list (+ quote-price 兜底)，maxAmount>=5000 清洗后取前 5 档中位数。"""
+    global _BN_PREFERRED_HOST
+    methods_map = _get_binance_trade_methods()
+    hdrs = {"User-Agent": BINANCE_SKILL_UA, "Accept": "application/json"}
+    last_err: Exception | None = None
+
+    for host in _bn_c2c_hosts():
+        try:
+            def _extract_agent_side(trade_type: str) -> tuple[float, int, list[str], str]:
+                raw = _http_get_json(
+                    f"{host}/bapi/c2c/v1/public/c2c/agent/ad-list",
+                    params={"fiat": "CNY", "asset": "USDT", "tradeType": trade_type, "limit": "15"},
+                    headers=hdrs,
+                    timeout=5,
+                    direct=False,
+                )
+                items = ((raw.get("data") or {}).get("items") or []) if isinstance(raw, dict) else []
+                valid_prices: list[float] = []
+                pay_tags: list[str] = []
+                mins: list[float] = []
+                maxs: list[float] = []
+                for x in items:
+                    if not isinstance(x, dict):
+                        continue
+                    px_raw = x.get("price")
+                    if not _is_finite(px_raw) or float(px_raw) <= 0:
+                        continue
+                    min_amt = float(x.get("minTransAmount") or 0)
+                    max_amt = float(x.get("maxTransAmount") or 0)
+                    avail = x.get("tradableAmount")
+                    avail_val = float(avail) if _is_finite(avail) else 999999.0
+                    # 清洗小额引流单: maxTransAmount >= 5000 且可用数量 >= 50 USDT
+                    if max_amt < 5000.0 or avail_val < 50.0 or (max_amt > 0 and min_amt > max_amt):
+                        continue
+                    valid_prices.append(float(px_raw))
+                    if len(valid_prices) <= 5:
+                        mins.append(min_amt)
+                        maxs.append(max_amt)
+                        for m in (x.get("tradeMethods") or []):
+                            m_key = str(m.get("identifier") if isinstance(m, dict) else m)
+                            m_cn = methods_map.get(m_key, m_key)
+                            if m_cn and m_cn not in pay_tags:
+                                pay_tags.append(m_cn)
+
+                if valid_prices:
+                    med = _clean_c2c_top_median(valid_prices, top_n=5)
+                    lim_txt = f"{int(min(mins))}~{int(max(maxs))}" if mins and maxs else "--"
+                    return med, len(valid_prices), pay_tags, lim_txt
+
+                # 若 ad-list 清洗后为空，回退到官方 quote-price
+                q_raw = _http_get_json(
+                    f"{host}/bapi/c2c/v1/public/c2c/agent/quote-price",
+                    params={"fiat": "CNY", "asset": "USDT", "tradeType": trade_type},
+                    headers=hdrs,
+                    timeout=5,
+                    direct=False,
+                )
+                q_px = ((q_raw.get("data") or {}).get("price")) if isinstance(q_raw, dict) else None
+                if not _is_finite(q_px) or float(q_px) <= 0:
+                    raise RuntimeError(f"quote-price 无有效报价 ({trade_type})")
+                return round(float(q_px), 4), 1, [], "quote-price"
+
+            c2c_buy, n_buy, buy_pays, buy_lim = _extract_agent_side("BUY")
+            c2c_sell, n_sell, sell_pays, sell_lim = _extract_agent_side("SELL")
+            _BN_PREFERRED_HOST = host
+            return {
+                "c2c_buy": c2c_buy,
+                "c2c_sell": c2c_sell,
+                "valid_buy_count": n_buy,
+                "valid_sell_count": n_sell,
+                "c2c_source": "BN C2C",
+                "c2c_detail": f"ad-list (max>=5000, 买U[{'/'.join(buy_pays) or '-'} {buy_lim}], 卖U[{'/'.join(sell_pays) or '-'} {sell_lim}])",
+            }
+        except Exception as exc:
+            last_err = exc
+            continue
+    raise RuntimeError(f"币安 agent C2C 请求失败: {last_err}")
+
+
+def fetch_binance_p2p_usdt_cny() -> dict[str, Any]:
+    """拉取 Binance C2C USDT/CNY 盘口（优先官方 agent 接口，备选 adv/search 接口）。"""
+    try:
+        return _fetch_binance_agent_c2c()
+    except Exception as agent_err:
+        methods_map = _get_binance_trade_methods()
+        hdrs = {"User-Agent": BINANCE_SKILL_UA}
+        last_err: Exception = agent_err
+
+        for search_url in BINANCE_P2P_URLS:
+            try:
+                def _extract_side(trade_type: str) -> tuple[float, int, list[str]]:
+                    data = _http_post_json(
+                        search_url,
+                        json_body={
+                            "fiat": "CNY",
+                            "page": 1,
+                            "rows": 20,
+                            "tradeType": trade_type,
+                            "asset": "USDT",
+                            "countries": [],
+                            "proMerchantAds": False,
+                            "shieldMerchantAds": False,
+                            "filterType": "all",
+                            "publisherType": "merchant",
+                        },
+                        headers=hdrs,
+                        timeout=6,
+                        direct=False,
+                    )
+                    rows = (data.get("data") or []) if isinstance(data, dict) else []
+                    valid_prices: list[float] = []
+                    pay_tags: list[str] = []
+                    for item in rows:
+                        if not isinstance(item, dict):
+                            continue
+                        if item.get("privilegeType") is not None:
+                            continue
+                        adv = item.get("adv") or {}
+                        px_raw = adv.get("price")
+                        if not _is_finite(px_raw) or float(px_raw) <= 0:
+                            continue
+                        avail = float(adv.get("tradableQuantity") or 0)
+                        min_amt = float(adv.get("minSingleTransAmount") or 0)
+                        max_amt = float(adv.get("maxSingleTransAmount") or 0)
+                        if avail < 50.0 or max_amt < 5000.0 or (max_amt > 0 and min_amt > max_amt):
+                            continue
+                        valid_prices.append(float(px_raw))
+                        if len(valid_prices) <= 5:
+                            for m in (adv.get("tradeMethods") or []):
+                                m_key = str(m.get("identifier") if isinstance(m, dict) else m)
+                                m_cn = methods_map.get(m_key, m_key)
+                                if m_cn and m_cn not in pay_tags:
+                                    pay_tags.append(m_cn)
+                    return _clean_c2c_top_median(valid_prices, top_n=5), len(valid_prices), pay_tags
+
+                c2c_buy, n_buy, buy_pays = _extract_side("BUY")
+                c2c_sell, n_sell, sell_pays = _extract_side("SELL")
+                return {
+                    "c2c_buy": c2c_buy,
+                    "c2c_sell": c2c_sell,
+                    "valid_buy_count": n_buy,
+                    "valid_sell_count": n_sell,
+                    "c2c_source": "BN C2C",
+                    "c2c_detail": f"adv/search (max>=5000, 买U[{'/'.join(buy_pays) or '-'}], 卖U[{'/'.join(sell_pays) or '-'}])",
+                }
+            except Exception as exc:
+                last_err = exc
+                continue
+        raise RuntimeError(f"币安 C2C 主备接口均失败: {last_err}")
 
 
 def fetch_usdt_usd_quote() -> tuple[float, str]:
@@ -1642,7 +1797,7 @@ def compute_usdt_cny_premium(force_refresh: bool = False) -> dict[str, Any]:
 
     c2c_data: dict[str, Any] | None = None
     errors: list[str] = []
-    for name, fn in (("okx", fetch_okx_c2c_usdt_cny), ("binance", fetch_binance_p2p_usdt_cny)):
+    for name, fn in (("binance", fetch_binance_p2p_usdt_cny), ("okx", fetch_okx_c2c_usdt_cny)):
         try:
             c2c_data = fn()
             break
@@ -1653,7 +1808,7 @@ def compute_usdt_cny_premium(force_refresh: bool = False) -> dict[str, Any]:
         with _CACHE_LOCK:
             if _C2C_CACHE:
                 return _C2C_CACHE[1]
-        raise RuntimeError(f"OKX C2C 与 Binance P2P 均不可用: {'; '.join(errors)}")
+        raise RuntimeError(f"Binance C2C 与 OKX C2C 均不可用: {'; '.join(errors)}")
 
     usdt_usd, usdt_src = fetch_usdt_usd_quote()
     cnh_q = fetch_fx_live_quote("USDCNH")
@@ -1676,6 +1831,8 @@ def compute_usdt_cny_premium(force_refresh: bool = False) -> dict[str, Any]:
         "premium_pct": premium_pct,
         "depeg_pct": depeg_pct,
         "c2c_source": c2c_data["c2c_source"],
+        "c2c_detail": c2c_data.get("c2c_detail", ""),
+        "inverted_spread": bool(c2c_buy < c2c_sell),
         "usdt_source": usdt_src,
         "fx_source": cnh_q["source"],
         "fx_ts": cnh_q.get("ts"),
